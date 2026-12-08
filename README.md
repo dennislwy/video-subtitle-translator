@@ -25,6 +25,43 @@ Model installation requires network access. Audio processing uses the local mach
 
 The media, job contents, outputs, models, and virtual environments are excluded from Git. Back up these local working files separately when needed.
 
+## Run the workflow with PowerShell
+
+Use `run-subtitles.ps1` to create a job, extract audio, recognize speech, build the SRT, and validate it with one command. It requires PowerShell 5.1 or newer, uv, and FFmpeg. `uv run` installs project dependencies as needed, and recognition downloads the selected model on first use.
+
+```powershell
+# Japanese speech into English subtitles
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Task translate -Model medium
+
+# Japanese speech into Japanese subtitles, in a separate job
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Name video-japanese
+
+# Automatic source-language detection and original-language subtitles
+.\run-subtitles.ps1 -VideoPath .\media\another-video.mp4
+```
+
+Paths containing spaces must be quoted. The script can be invoked from another directory; relative video and local model paths are resolved from your current directory. Jobs and outputs are stored in this repository. For the first example, the result is `output/video.en.srt`.
+
+The job name defaults to the video's filename without its extension. Use `-Name` for separate videos with the same filename or for multiple workflows on one video. For existing jobs, the script uses the saved source language, task, and target language; explicitly supplied settings must match. Existing audio and completed recognition are reused, then the SRT is rebuilt and validated. For jobs created by the current CLI, a missing `recognition.json` or one older than the transcript causes the script to stop instead of reusing potentially interrupted recognition.
+
+Pass `-Force` to repeat extraction and recognition. This replaces the audio and transcript while retaining translations, repairs, and cue overrides, which need review if segment IDs or timing change. Without `-Force`, `-Model` and other inference options only apply when recognition has not already completed. Changing models on a completed job requires `-Force` or a new `-Name`.
+
+Optional inference settings are `-Model`, `-Device cpu|cuda|auto`, `-ComputeType` (default `int8`), `-Threads` (default `6`), and `-BatchSize` (default `4`). Source language defaults to `auto` and task defaults to `transcribe` for new jobs. A failed CLI step stops the script with a nonzero exit code.
+
+For Japanese-to-Chinese subtitles, prepare a reviewed translation job:
+
+```powershell
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -TargetLanguage zh -Name video-chinese
+```
+
+The script pauses successfully after preparing `jobs/video-chinese/translations/translations-*.json` when entries contain empty text. Fill those entries with Chinese translations, or use `null` to omit nonverbal segments. Run the same command again to build and validate the Chinese SRT. Whisper does not automatically translate speech into Chinese.
+
+If Windows blocks execution of the local script, run it with a process-only execution policy:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Task translate -Model medium
+```
+
 ## Model selection
 
 Set `--model` on both `transcribe` and `recheck` when choosing a model. The model choice is not saved in `job.json`; omitting the option uses the task's default again.
