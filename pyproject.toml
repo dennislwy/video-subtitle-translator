@@ -1,0 +1,15 @@
+[project]
+name = "video-subtitle-translator"
+version = "0.1.0"
+description = "Local video transcription and reviewed subtitle translation workflow"
+requires-python = ">=3.11"
+dependencies = ["faster-whisper>=1.2.1,<2", "numpy>=2,<3"]
+
+[dependency-groups]
+dev = ["ruff>=0.14.8"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]

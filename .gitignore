@@ -1,3 +1,11 @@
+HANDOFF.md
+/media/*
+!/media/.gitkeep
+/output/*
+!/output/.gitkeep
+/jobs/*
+!/jobs/.gitkeep
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
