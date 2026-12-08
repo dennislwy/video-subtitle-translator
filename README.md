@@ -4,11 +4,11 @@ A local workflow for transcribing video dialogue and translating subtitles acros
 
 Choose a workflow when creating a job:
 
-| Job options | Recognition output | Subtitle text |
-| --- | --- | --- |
-| Default (`--task transcribe`) | Speech in its original language | Recognition text, with optional cue overrides |
-| `--task translate` | English translation of speech | English recognition output, with optional cue overrides |
-| `--target-language CODE` | Speech in its original language | Reviewed translations you supply in the chosen language |
+| Job options                   | Recognition output              | Subtitle text                                           |
+| ----------------------------- | ------------------------------- | ------------------------------------------------------- |
+| Default (`--task transcribe`) | Speech in its original language | Recognition text, with optional cue overrides           |
+| `--task translate`            | English translation of speech   | English recognition output, with optional cue overrides |
+| `--target-language CODE`      | Speech in its original language | Reviewed translations you supply in the chosen language |
 
 Whisper's built-in translation task outputs **English only**. Other translation targets require text supplied manually or with an assistant; no external translation API is configured. Supported source languages depend on the selected model. English-only models cannot transcribe other languages. See the [faster-whisper API](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/transcribe.py) and [Whisper task and model documentation](https://github.com/openai/whisper#available-models-and-languages).
 
@@ -21,18 +21,64 @@ uv sync
 uv run python subtitle.py --help
 ```
 
-Transcription uses `.cache/whisper-models/turbo` when present, otherwise `large-v3-turbo` from Hugging Face. English translation defaults to `large-v3`, because turbo is not trained for translation. Pass `--model medium` or another suitable multilingual model to choose a smaller translation model, or `--model PATH` to use a local CTranslate2 model directory. Model names and directory names containing `turbo` are rejected for translation; ensure other custom model directories contain a translation-capable model. CPU/int8 is the default; GPU options are available through `--device` and `--compute-type`.
-
 Model installation requires network access. Audio processing uses the local machine. No translation service, API key, remote repository, or upload is configured.
+
+The media, job contents, outputs, models, and virtual environments are excluded from Git. Back up these local working files separately when needed.
+
+## Model selection
+
+Set `--model` on both `transcribe` and `recheck` when choosing a model. The model choice is not saved in `job.json`; omitting the option uses the task's default again.
+
+| Multilingual model | Parameters | Transcribe source language | Translate speech into English | Suggested use |
+| ------------------ | ---------- | -------------------------- | ----------------------------- | ------------- |
+| `tiny` | 39 million | Yes | Yes | Quick trials with the smallest model |
+| `base` | 74 million | Yes | Yes | Lightweight transcription |
+| `small` | 244 million | Yes | Yes | A smaller alternative to medium |
+| `medium` | 769 million | Yes | Yes | Japanese-to-English translation with fewer parameters than large |
+| `large-v3` (alias `large`) | 1.55 billion | Yes | Yes | Default for English translation |
+| `large-v3-turbo` (alias `turbo`) | 809 million | Yes | No | Default for faster multilingual transcription |
+
+Parameter counts and task support follow the [upstream Whisper documentation](https://github.com/openai/whisper#available-models-and-languages). Actual memory use and speed depend on the hardware, CTranslate2 compute type, and batch size; parameter counts are not RAM or VRAM requirements. Recognition quality varies by language and recording.
+
+- **Japanese subtitles:** start with `large-v3-turbo` to transcribe Japanese speech.
+- **Japanese → English:** start with `medium`, or use the default `large-v3`. Turbo is not trained for translation, and this CLI rejects model names or directory names containing `turbo` for `--task translate`.
+- **Japanese → Chinese:** transcribe with a multilingual model, then supply reviewed Chinese translations. Selecting a model does not enable automatic Chinese translation.
+- **English transcription only:** `tiny.en`, `base.en`, `small.en`, and `medium.en` are available. These models cannot recognize Japanese or perform the translation task in this CLI.
+
+Transcription automatically uses `.cache/whisper-models/turbo` when that directory exists; otherwise it selects `large-v3-turbo`. English translation selects `large-v3` unless overridden. CPU with `--compute-type int8` is the default; GPU options are available through `--device` and `--compute-type`.
+
+For an existing Japanese-to-English job, select a model when recognizing or reviewing audio:
+
+```powershell
+uv run python subtitle.py transcribe jobs/my-video-english/job.json --model medium
+uv run python subtitle.py recheck jobs/my-video-english/job.json --start 130 --end 176 --replace-id 61 --model medium
+```
+
+Use `--model PATH` for a local CTranslate2 model directory. Ensure custom models support the required language and task.
+
+Additional names include `large-v1`, `large-v2`, and distilled models. To list every model alias provided by the installed faster-whisper version:
+
+```powershell
+uv run python -c "from faster_whisper.utils import available_models; print('\n'.join(available_models()))"
+```
+
+The alias list comes from [faster-whisper's model registry](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/utils.py). An alias being available does not guarantee support for every language or task; check the model card before selecting a distilled model.
 
 ## Transcribe a video
 
 Put a video in `media/`, or use an absolute video path.
 
 ```powershell
+# 1. Initialize the job
 uv run python subtitle.py init media/my-video.mp4
+
+# 2. Extract audio from the video
 uv run python subtitle.py extract jobs/my-video/job.json
+
+# 3. Transcribe the extracted audio
 uv run python subtitle.py transcribe jobs/my-video/job.json
+
+# 4. Build and validate the subtitles
 uv run python subtitle.py build jobs/my-video/job.json
 uv run python subtitle.py validate output/my-video.srt
 ```
@@ -52,9 +98,16 @@ The extraction command creates a mono, 16 kHz, 16-bit PCM WAV. Existing WAV and 
 ## Translate speech into English
 
 ```powershell
+# 1. Initialize and set up the translation job
 uv run python subtitle.py init media/my-video.mp4 --name my-video-english --language es --task translate
+
+# 2. Extract audio from the video
 uv run python subtitle.py extract jobs/my-video-english/job.json
+
+# 3. Transcribe the audio into English
 uv run python subtitle.py transcribe jobs/my-video-english/job.json --model medium
+
+# 4. Build and validate the subtitles
 uv run python subtitle.py build jobs/my-video-english/job.json
 uv run python subtitle.py validate output/my-video-english.en.srt
 ```
@@ -66,8 +119,13 @@ Omit `--language` for automatic detection. This task stores English recognition 
 For example, transcribe Japanese dialogue and supply Simplified Chinese subtitles:
 
 ```powershell
+# 1. Create a Japanese → Chinese job
 uv run python subtitle.py init media/my-video.mp4 --name my-video-chinese --language ja --target-language zh
+
+# 2. Extract the audio
 uv run python subtitle.py extract jobs/my-video-chinese/job.json
+
+# 3. Recognize Japanese speech and translate it into Chinese
 uv run python subtitle.py transcribe jobs/my-video-chinese/job.json
 uv run python subtitle.py translations jobs/my-video-chinese/job.json
 ```
@@ -123,19 +181,6 @@ Long pauses can distort automatic word timestamps, especially when clips from di
 
 An override replaces the displayed cues for that segment ID. It does not change the original transcript. In reviewed translation jobs, the ID must still have an entry in the translation files.
 
-## Migrated work
-
-The local `2015-03-27` job includes the original transcript, repairs, nine translation files, cue overrides, review reports, logs, and the original session scripts. Its source video, extracted WAV, final subtitles, and downloaded model are also copied into this repository's local folders.
-
-```powershell
-uv run python subtitle.py build jobs/2015-03-27/job.json
-uv run python subtitle.py validate output/2015-03-27.chs.srt
-```
-
-The output contains 274 cues, with one unclear passage marked `［听不清］`. `jobs/2015-03-27/migration.json` records the original subtitle checksum. Existing manifests without a `task` field retain the original reviewed Chinese translation workflow and `.chs.srt` output path. New manifests use the options above. The scripts under `jobs/2015-03-27/original-scripts/` are an archive of the original fixed-path scripts; use `subtitle.py` for new work.
-
-The media, job contents, outputs, models, and virtual environments are excluded from Git. They are local working data, so back them up separately if needed. Source files remain in the downloader repository as well.
-
 ## Development
 
 ```powershell
@@ -143,5 +188,3 @@ uv run python -m unittest discover -s tests -v
 uv run ruff check .
 uv run ruff format --check .
 ```
-
-There is no Git remote configured. This project was split from `m3u8-video-downloader`; it does not modify the downloader application.
