@@ -1,6 +1,16 @@
 media/
 output/
 jobs/
+foobar/
+archived/
+
+## AI related
+.superpowers
+docs/superpowers
+docs/handoff/
+tasks/
+*.local.md
+*.local.json
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
