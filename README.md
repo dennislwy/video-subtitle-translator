@@ -1,222 +1,302 @@
+<div align="center">
+
 # Video Subtitle Translator
 
-A local workflow for transcribing video dialogue and translating subtitles across the languages supported by faster-whisper. It extracts audio with FFmpeg, recognizes speech locally, and exports validated UTF-8 SubRip (`.srt`) files.
+*Transcribe video dialogue on your own machine and export clean, validated subtitles in any language.*
 
-Choose a workflow when creating a job:
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![faster-whisper](https://img.shields.io/badge/faster--whisper-1.2-555)](https://github.com/SYSTRAN/faster-whisper)
+[![uv](https://img.shields.io/badge/managed%20with-uv-DE5FE9)](https://docs.astral.sh/uv/)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-| Job options                   | Recognition output              | Subtitle text                                           |
-| ----------------------------- | ------------------------------- | ------------------------------------------------------- |
-| Default (`--task transcribe`) | Speech in its original language | Recognition text, with optional cue overrides           |
-| `--task translate`            | English translation of speech   | English recognition output, with optional cue overrides |
-| `--target-language CODE`      | Speech in its original language | Reviewed translations you supply in the chosen language |
+[Features](#features) • [Quick start](#quick-start) • [Workflows](#workflows) • [Models](#choose-a-model) • [Reference](#reference) • [Review and repair](#review-and-repair) • [Development](#development)
 
-Whisper's built-in translation task outputs **English only**. Other translation targets require text supplied manually or with an assistant; no external translation API is configured. Supported source languages depend on the selected model. English-only models cannot transcribe other languages. See the [faster-whisper API](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/transcribe.py) and [Whisper task and model documentation](https://github.com/openai/whisper#available-models-and-languages).
+</div>
 
-## Setup
+Video Subtitle Translator extracts audio with FFmpeg, recognizes speech with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), and builds SubRip (`.srt`) files that are checked for numbering, timing and overlaps before they are written. Everything runs locally: there is no cloud API, API key or upload.
 
-Requirements: Python 3.11 or newer, [uv](https://docs.astral.sh/uv/), and FFmpeg on PATH.
+> [!NOTE]
+> Whisper can translate speech into **English only**. For any other target language (for example, Japanese speech to Chinese subtitles), the workflow prepares JSON files that you fill with reviewed translations, by hand or with an assistant.
+
+## Features
+
+- **One-command workflow**: `run-subtitles.ps1` creates the job, extracts audio, recognizes speech, builds and validates the SRT, and reuses finished steps on the next run.
+- **Three subtitle modes**: original-language transcription, Whisper translation into English, or reviewed translations into any language.
+- **Safe output**: subtitles are built in a temporary file and validated first. A failed build never replaces existing subtitles.
+- **Review flags**: low-confidence segments, fast reading speeds and long cues are listed in `review.json`.
+- **Targeted repairs**: re-recognize a short passage, recover missed quiet speech, or retime cues without changing the original transcript.
+- **Language-aware layout**: word-preserving line wrapping for languages with spaces, shorter lines for Chinese, Japanese and similar scripts.
+
+## How it works
+
+```mermaid
+flowchart LR
+    V[Video] -->|extract| A["WAV audio<br/>mono, 16 kHz"]
+    A -->|transcribe| T["Transcript<br/>source.LANG.jsonl"]
+    T -->|translations| J["translations-*.json<br/>reviewed text"]
+    T -->|build| S[".srt file"]
+    J -->|build| S
+    S -->|validate| OK[Validated subtitles]
+```
+
+Each video is processed in a **job**: a folder in `jobs/<name>/` with a `job.json` manifest that stores the source language, task, target language and file paths.
+
+## Quick start
+
+### Prerequisites
+
+- Python 3.11 or newer
+- [uv](https://docs.astral.sh/uv/)
+- [FFmpeg](https://ffmpeg.org/) on `PATH`
+- PowerShell 5.1 or newer, for `run-subtitles.ps1`
+
+### Install
 
 ```powershell
 uv sync
 uv run python subtitle.py --help
 ```
 
-Model installation requires network access. Audio processing uses the local machine. No translation service, API key, remote repository, or upload is configured.
+The first recognition downloads the selected model to `.cache/whisper-models/`, so it needs network access once.
 
-The media, job contents, outputs, models, and virtual environments are excluded from Git. Back up these local working files separately when needed.
+### Run
 
-## Run the workflow with PowerShell
-
-Use `run-subtitles.ps1` to create a job, extract audio, recognize speech, build the SRT, and validate it with one command. It requires PowerShell 5.1 or newer, uv, and FFmpeg. `uv run` installs project dependencies as needed, and recognition downloads the selected model on first use.
+Put a video in `media/` and run one command:
 
 ```powershell
-# Japanese speech into English subtitles
-.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Task translate -Model medium
-
-# Japanese speech into Japanese subtitles, in a separate job
-.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Name video-japanese
-
-# Automatic source-language detection and original-language subtitles
-.\run-subtitles.ps1 -VideoPath .\media\another-video.mp4
+# Japanese speech into English subtitles (Whisper translation)
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -Task translate -Model medium
 ```
 
-Paths containing spaces must be quoted. The script can be invoked from another directory; relative video and local model paths are resolved from your current directory. Jobs and outputs are stored in this repository. For the first example, the result is `output/video.en.srt`.
+The result is `output/interview.en.srt`.
 
-The job name defaults to the video's filename without its extension. Use `-Name` for separate videos with the same filename or for multiple workflows on one video. For existing jobs, the script uses the saved source language, task, and target language; explicitly supplied settings must match. Existing audio and completed recognition are reused, then the SRT is rebuilt and validated. For jobs created by the current CLI, a missing `recognition.json` or one older than the transcript causes the script to stop instead of reusing potentially interrupted recognition.
+> [!TIP]
+> If Windows blocks the script, run it with a process-only execution policy:
+> `powershell -NoProfile -ExecutionPolicy Bypass -File .\run-subtitles.ps1 -VideoPath .\media\interview.mp4`
 
-Pass `-Force` to repeat extraction and recognition. This replaces the audio and transcript while retaining translations, repairs, and cue overrides, which need review if segment IDs or timing change. Without `-Force`, `-Model` and other inference options only apply when recognition has not already completed. Changing models on a completed job requires `-Force` or a new `-Name`.
+Recognition on a CPU takes time. As a guide, a two-hour video with about 26 minutes of speech took 25–35 minutes with the default `turbo` model and `-Threads 16`.
 
-Optional inference settings are `-Model`, `-Device cpu|cuda|auto`, `-ComputeType` (default `int8`), `-Threads` (default `6`), and `-BatchSize` (default `4`). Source language defaults to `auto` and task defaults to `transcribe` for new jobs. A failed CLI step stops the script with a nonzero exit code.
+## Workflows
 
-For Japanese-to-Chinese subtitles, prepare a reviewed translation job:
+| Mode                 | Job options              | Subtitle text comes from                    |
+| -------------------- | ------------------------ | ------------------------------------------- |
+| Transcribe (default) | `--task transcribe`      | Recognized speech, in the original language |
+| Translate to English | `--task translate`       | Whisper's English translation of the speech |
+| Reviewed translation | `--target-language CODE` | Translations you supply, in any language    |
+
+### Transcribe in the original language
 
 ```powershell
-.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -TargetLanguage zh -Name video-chinese
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -Name interview-ja
 ```
 
-The script pauses successfully after preparing `jobs/video-chinese/translations/translations-*.json` when entries contain empty text. Fill those entries with Chinese translations, or use `null` to omit nonverbal segments. Run the same command again to build and validate the Chinese SRT. Whisper does not automatically translate speech into Chinese.
+Omit `-Language` to detect the language automatically. The detected language is saved in `jobs/<name>/recognition.json`.
 
-If Windows blocks execution of the local script, run it with a process-only execution policy:
+### Translate speech into English
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Task translate -Model medium
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -Task translate -Model medium
 ```
 
-## Model selection
+Use `medium` or `large-v3` (the default for this task). The `turbo` model is not trained for translation, and the CLI rejects it.
 
-Set `--model` on both `transcribe` and `recheck` when choosing a model. The model choice is not saved in `job.json`; omitting the option uses the task's default again.
-
-| Multilingual model | Parameters | Transcribe source language | Translate speech into English | Suggested use |
-| ------------------ | ---------- | -------------------------- | ----------------------------- | ------------- |
-| `tiny` | 39 million | Yes | Yes | Quick trials with the smallest model |
-| `base` | 74 million | Yes | Yes | Lightweight transcription |
-| `small` | 244 million | Yes | Yes | A smaller alternative to medium |
-| `medium` | 769 million | Yes | Yes | Japanese-to-English translation with fewer parameters than large |
-| `large-v3` (alias `large`) | 1.55 billion | Yes | Yes | Default for English translation |
-| `large-v3-turbo` (alias `turbo`) | 809 million | Yes | No | Default for faster multilingual transcription |
-
-Parameter counts and task support follow the [upstream Whisper documentation](https://github.com/openai/whisper#available-models-and-languages). Actual memory use and speed depend on the hardware, CTranslate2 compute type, and batch size; parameter counts are not RAM or VRAM requirements. Recognition quality varies by language and recording.
-
-- **Japanese subtitles:** start with `large-v3-turbo` to transcribe Japanese speech.
-- **Japanese → English:** start with `medium`, or use the default `large-v3`. Turbo is not trained for translation, and this CLI rejects model names or directory names containing `turbo` for `--task translate`.
-- **Japanese → Chinese:** transcribe with a multilingual model, then supply reviewed Chinese translations. Selecting a model does not enable automatic Chinese translation.
-- **English transcription only:** `tiny.en`, `base.en`, `small.en`, and `medium.en` are available. These models cannot recognize Japanese or perform the translation task in this CLI.
-
-Transcription automatically uses `.cache/whisper-models/turbo` when that directory exists; otherwise it selects `large-v3-turbo`. English translation selects `large-v3` unless overridden. CPU with `--compute-type int8` is the default; GPU options are available through `--device` and `--compute-type`.
-
-For an existing Japanese-to-English job, select a model when recognizing or reviewing audio:
+### Supply reviewed translations
 
 ```powershell
-uv run python subtitle.py transcribe jobs/my-video-english/job.json --model medium
-uv run python subtitle.py recheck jobs/my-video-english/job.json --start 130 --end 176 --replace-id 61 --model medium
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -TargetLanguage zh -Name interview-zh
 ```
 
-Use `--model PATH` for a local CTranslate2 model directory. Ensure custom models support the required language and task.
+1. The script recognizes the speech, writes `jobs/interview-zh/translations/translations-001.json`, and pauses.
+2. Fill each entry with the translated text. Keep the numeric segment IDs. Use `null` to omit a nonverbal segment.
 
-Additional names include `large-v1`, `large-v2`, and distilled models. To list every model alias provided by the installed faster-whisper version:
+   ```json
+   {
+     "1": "早上好。",
+     "2": "请多关照。",
+     "3": null
+   }
+   ```
+
+3. Run the same command again to build and validate `output/interview-zh.zh.srt`.
+
+Empty strings stop the build. The code `zh` does not choose a script, so supply Simplified or Traditional Chinese as you need.
+
+> [!TIP]
+> **Several languages from one recognition pass.** Recognition is the slow step. To add a second target language without recognizing the audio again:
+>
+> 1. Create the second job: `uv run python subtitle.py init media/interview.mp4 --name interview-en --language ja --target-language en`
+> 2. Copy `media/interview-zh.wav` to `media/interview-en.wav`.
+> 3. Copy `source.ja.jsonl` from `jobs/interview-zh/` to `jobs/interview-en/`, **then** copy `recognition.json`. The script refuses to reuse a transcript that is newer than `recognition.json`.
+> 4. Run `run-subtitles.ps1` with `-Name interview-en` and fill the new translation file.
+
+### Name the output after the video
+
+The output file is named after the job: `output/<name>.<language>.srt`, or `output/<name>.srt` for jobs with automatic language detection. A custom `-Name` therefore changes the file name. To keep the video's name, so that players load the subtitles automatically, set `output` in `jobs/<name>/job.json` before you build:
+
+```json
+"output": "../../output/interview.zh.srt"
+```
+
+## Choose a model
+
+### Recommended models by language pair
+
+faster-whisper runs OpenAI's Whisper models, so it can only translate speech into English. For the best subtitles, transcribe with the model that is most accurate for the source language, then supply the translation as text.
+
+| Source → target    | Recognition model          | Workflow             | Single-pass option                |
+| ------------------ | -------------------------- | -------------------- | --------------------------------- |
+| Japanese → English | `large-v3-turbo` (default) | `-TargetLanguage en` | `-Task translate -Model large-v3` |
+| Japanese → Chinese | `large-v3-turbo` (default) | `-TargetLanguage zh` | None                              |
+| Korean → English   | `large-v3`                 | `-TargetLanguage en` | `-Task translate -Model large-v3` |
+| Korean → Chinese   | `large-v3`                 | `-TargetLanguage zh` | None                              |
+
+```powershell
+# Japanese: the default turbo model recognizes the speech, then you supply the translations
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -TargetLanguage zh -Name video-zh
+
+# Korean: use the full model for recognition
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ko -TargetLanguage zh -Name video-zh -Model large-v3
+
+# Single-pass English translation: no text to supply, lower quality
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ko -Task translate -Model large-v3
+```
+
+Why these choices:
+
+- **Single-pass translation is rough.** The [Whisper paper](https://arxiv.org/abs/2212.04356) gives `large-v2` a FLEURS speech-to-English BLEU of 18.9 for Japanese and 21.3 for Korean (`medium`: 14.9 and 19.2). A text translation that sees the whole conversation is usually better.
+- **Turbo cannot translate.** It is `large-v3` with 4 decoder layers instead of 32, and it was not trained for translation. The CLI rejects it for `--task translate`.
+- **Japanese recognition is already accurate** (5.3% character error rate for `large-v2`), so turbo gives a large speed gain for a small loss.
+- **Korean recognition has more errors** (14.3% word error rate for `large-v2`), so the full `large-v3` model is worth the extra time. Try turbo on one video if speed matters more.
+- **One transcript serves both targets.** Make the English and Chinese jobs from one recognition pass (see the [tip above](#supply-reviewed-translations)).
+
+> [!NOTE]
+> On a CPU, `large-v3` is clearly slower than turbo: it has the same encoder and an eight times larger decoder. Test it on one video before a large batch. `distil-large-v3` is English-only and does not work for Japanese or Korean.
+
+### All models
+
+| Model                      | Parameters | Transcribe | Translate to English | Use it for                                                          |
+| -------------------------- | ---------- | :--------: | :------------------: | ------------------------------------------------------------------- |
+| `tiny`                     | 39 M       |    Yes     |         Yes          | Quick trials                                                        |
+| `base`                     | 74 M       |    Yes     |         Yes          | Lightweight transcription                                           |
+| `small`                    | 244 M      |    Yes     |         Yes          | A smaller alternative to `medium`                                   |
+| `medium`                   | 769 M      |    Yes     |         Yes          | English translation with fewer parameters                           |
+| `large-v3` (`large`)       | 1.55 B     |    Yes     |         Yes          | Default for English translation; recommended for Korean recognition |
+| `large-v3-turbo` (`turbo`) | 809 M      |    Yes     |          No          | Default for transcription                                           |
+
+- Transcription uses `.cache/whisper-models/turbo` when that folder exists, otherwise `large-v3-turbo`.
+- English-only models (`tiny.en`, `base.en`, `small.en`, `medium.en`) cannot recognize other languages or translate.
+- `--model PATH` loads a local CTranslate2 model folder.
+- The model is not saved in `job.json`. Pass `--model` again to `transcribe` and `recheck` if you do not want the default.
+
+To list every model name in the installed faster-whisper version:
 
 ```powershell
 uv run python -c "from faster_whisper.utils import available_models; print('\n'.join(available_models()))"
 ```
 
-The alias list comes from [faster-whisper's model registry](https://github.com/SYSTRAN/faster-whisper/blob/v1.2.1/faster_whisper/utils.py). An alias being available does not guarantee support for every language or task; check the model card before selecting a distilled model.
+Task support follows the [Whisper model documentation](https://github.com/openai/whisper#available-models-and-languages). Parameter counts are not memory requirements.
 
-## Transcribe a video
+## Reference
 
-Put a video in `media/`, or use an absolute video path.
+### `run-subtitles.ps1` options
 
-```powershell
-# 1. Initialize the job
-uv run python subtitle.py init media/my-video.mp4
+| Option            | Default         | Description                                                                 |
+| ----------------- | --------------- | --------------------------------------------------------------------------- |
+| `-VideoPath`      | (required)      | Video file. Quote paths that contain spaces.                                |
+| `-Name`           | Video file name | Job name. Use a new name for each workflow on the same video.               |
+| `-Language`       | `auto`          | Source language code.                                                       |
+| `-Task`           | `transcribe`    | `transcribe` or `translate` (English only).                                 |
+| `-TargetLanguage` | —               | Language for reviewed translations.                                         |
+| `-Model`          | Task default    | Model name or local model folder.                                           |
+| `-Device`         | `cpu`           | `cpu`, `cuda` or `auto`.                                                    |
+| `-ComputeType`    | `int8`          | CTranslate2 compute type.                                                   |
+| `-Threads`        | `6`             | CPU threads.                                                                |
+| `-BatchSize`      | `4`             | Batch size for recognition.                                                 |
+| `-Force`          | —               | Extract and recognize again. Keeps translations, repairs and cue overrides. |
 
-# 2. Extract audio from the video
-uv run python subtitle.py extract jobs/my-video/job.json
+For an existing job, the script uses the saved language, task and target. Settings that you pass must match them. Model and inference options apply only when recognition runs. To change the model of a finished job, use `-Force` or a new `-Name`.
 
-# 3. Transcribe the extracted audio
-uv run python subtitle.py transcribe jobs/my-video/job.json
+### `subtitle.py` commands
 
-# 4. Build and validate the subtitles
-uv run python subtitle.py build jobs/my-video/job.json
-uv run python subtitle.py validate output/my-video.srt
-```
+Run `uv run python subtitle.py <command> --help` for all options.
 
-The source language defaults to automatic detection. Use `--language es`, `--language ko`, `--language ms`, or another supported code to set it explicitly. List codes from the installed faster-whisper version with:
+| Command            | Description                                                                                    |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| `init VIDEO`       | Create `jobs/<name>/job.json`. Options: `--name`, `--language`, `--task`, `--target-language`. |
+| `extract JOB`      | Extract mono, 16 kHz, 16-bit PCM audio to `media/<name>.wav`.                                  |
+| `transcribe JOB`   | Recognize the whole recording with voice activity detection.                                   |
+| `translations JOB` | Create a translation file with empty entries for segment IDs that have none.                   |
+| `build JOB`        | Apply repairs and overrides, build the SRT, validate it and write `review.json`.               |
+| `validate SRT`     | Check numbering, timestamps and overlaps of an SRT file.                                       |
+| `recheck JOB`      | Recognize a passage of 60 seconds or less again (`--start`, `--end`, `--replace-id`).          |
+| `detect JOB`       | List candidate speech intervals in quiet audio (`--start`, `--end`, `--threshold`, `--gain`).  |
+| `languages`        | List the language codes of the installed faster-whisper version.                               |
 
-```powershell
-uv run python subtitle.py languages
-```
+`extract` and `transcribe` do not replace existing files unless you add `--force`.
 
-Automatic detection writes its result to `recognition.json` in the job directory. Rechecks reuse that detected source language. A full transcription pass with `--force` detects it again. Detection chooses a source language for the recording; it does not promise accurate recognition of every language in mixed-language dialogue.
+### Job files
 
-Explicit source-language jobs export `output/my-video.CODE.srt`. Automatic-language jobs use `output/my-video.srt`; the filename stays the same after detection. Use `--name` to create separate jobs for multiple workflows on the same video.
+| Path                                           | Content                                                                         |
+| ---------------------------------------------- | ------------------------------------------------------------------------------- |
+| `jobs/<name>/job.json`                         | Job settings and file paths                                                     |
+| `jobs/<name>/source.<lang>.jsonl`              | Transcript, one segment per line (`translated.en.jsonl` for the translate task) |
+| `jobs/<name>/recognition.json`                 | Detected language and task                                                      |
+| `jobs/<name>/translations/translations-*.json` | Reviewed translations, keyed by segment ID                                      |
+| `jobs/<name>/transcript-repairs.json`          | Segments from `recheck`                                                         |
+| `jobs/<name>/cue-overrides.json`               | Manual cue timing and text                                                      |
+| `jobs/<name>/review.json`                      | Review flags from the last build                                                |
+| `media/<name>.wav`                             | Extracted audio                                                                 |
+| `output/`                                      | Exported subtitles (UTF-8 with BOM)                                             |
 
-The extraction command creates a mono, 16 kHz, 16-bit PCM WAV. Existing WAV and transcript files are protected unless `--force` is supplied. The `transcribe` command runs the job's configured task, including English translation.
+> [!IMPORTANT]
+> `build`, `recheck` and `detect` read the extracted WAV file: `build` uses its duration to limit cue timing. If you delete the WAV, run `extract` again first. `run-subtitles.ps1` does this automatically.
 
-## Translate speech into English
+`media/`, `jobs/` and `output/` are excluded from Git. Back them up separately if you need them.
 
-```powershell
-# 1. Initialize and set up the translation job
-uv run python subtitle.py init media/my-video.mp4 --name my-video-english --language es --task translate
+## Review and repair
 
-# 2. Extract audio from the video
-uv run python subtitle.py extract jobs/my-video-english/job.json
+### Review flags
 
-# 3. Transcribe the audio into English
-uv run python subtitle.py transcribe jobs/my-video-english/job.json --model medium
+After each build, `review.json` lists the segments to check:
 
-# 4. Build and validate the subtitles
-uv run python subtitle.py build jobs/my-video-english/job.json
-uv run python subtitle.py validate output/my-video-english.en.srt
-```
+- **`confidence/readability`**: average log probability below -0.7, no-speech probability above 0.6, or more than 12 characters per second (Chinese, Japanese, Cantonese) or 20 characters per second (other languages).
+- **`cue longer than 8 seconds`**: a cue that stays on screen for a long time.
 
-Omit `--language` for automatic detection. This task stores English recognition output in `translated.en.jsonl`; it does not create an original-language transcript. Rechecks also translate into English. Word alignment is disabled for this task; segment timestamps are used for subtitle timing.
+The flags are warnings. They do not stop the build.
 
-## Supply reviewed translations into another language
-
-For example, transcribe Japanese dialogue and supply Simplified Chinese subtitles:
-
-```powershell
-# 1. Create a Japanese → Chinese job
-uv run python subtitle.py init media/my-video.mp4 --name my-video-chinese --language ja --target-language zh
-
-# 2. Extract the audio
-uv run python subtitle.py extract jobs/my-video-chinese/job.json
-
-# 3. Recognize Japanese speech and translate it into Chinese
-uv run python subtitle.py transcribe jobs/my-video-chinese/job.json
-uv run python subtitle.py translations jobs/my-video-chinese/job.json
-```
-
-Read the Japanese transcript and fill `jobs/my-video-chinese/translations/translations-001.json` with Simplified Chinese text. Keep each numeric segment ID. Use `null` to omit a nonverbal segment. Empty strings stop the build. Translation files must not repeat IDs. `--target-language` uses faster-whisper language codes and must be explicit; `auto` is only available for the source language.
-
-```json
-{
-  "1": "早上好。",
-  "2": "今天请多关照。",
-  "3": null
-}
-```
-
-Then export:
+### Recheck a difficult passage
 
 ```powershell
-uv run python subtitle.py build jobs/my-video-chinese/job.json
-uv run python subtitle.py validate output/my-video-chinese.zh.srt
+uv run python subtitle.py recheck jobs/interview-ja/job.json --start 130 --end 176 --replace-id 61
 ```
 
-The builder applies transcript repairs and cue overrides, checks translation coverage for reviewed translation jobs, wraps text according to the subtitle language, resolves cue overlaps, and validates numbering and timestamp bounds before replacing the output. It preserves words for languages that use spaces and uses shorter lines for languages such as Chinese and Japanese. It saves low-confidence and readability flags in the job's `review.json`, with language-neutral text fields and language codes.
+Times are seconds from the start of the video. Omit `--replace-id` to add a passage that was missed. Repairs go to `transcript-repairs.json`, and new segments get unused IDs. For reviewed translation jobs, run `translations` again and fill the new entries.
 
-The language code `zh` does not select a Chinese script automatically; supply Simplified or Traditional Chinese text as needed.
-
-## Review a difficult passage
-
-Recheck a range of at most 60 seconds without speech detection. Times are seconds from the start of the video.
+### Find quiet speech
 
 ```powershell
-uv run python subtitle.py recheck jobs/my-video/job.json --start 130 --end 176 --replace-id 61
+uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 1000 --threshold 0.2 --gain 1
 ```
 
-Omit `--replace-id` to add a previously missed passage. New segments receive unused IDs. Repairs are saved separately from the original transcript. Review the new text and any old cue overrides, then rebuild. For reviewed translation jobs, also run `translations` to create entries for new IDs and fill or update the affected translations. Direct transcription and English translation jobs do not need translation JSON files. To omit a recognized nonverbal segment in a direct job, set its cue override to an empty list.
+The intervals are saved to `quiet-speech-intervals.json` in the job folder. Speech detection can miss whispers and can mistake other sounds for speech.
 
-For quiet audio, list candidate speech intervals:
+> [!WARNING]
+> Recognition can invent text in noisy or nonverbal sections. Do not translate such text as if it were reliable. Check the audio, and mark unclear words in the subtitle language, for example `[inaudible]` or `［听不清］`.
 
-```powershell
-uv run python subtitle.py detect jobs/my-video/job.json --start 890 --end 1000 --threshold 0.2 --gain 1
-```
+### Override cue timing
 
-Speech detection can miss whispers and can mistake vocalizations for speech. Recognition can invent text in noisy or nonverbal sections. Do not translate inconsistent recognition output as if it were reliable. Check the source and mark unresolved words in the subtitle language, for example `[inaudible]` or `［听不清］`.
-
-Long pauses can distort automatic word timestamps, especially when clips from distant parts of a video are combined. Split or retime a passage with `cue-overrides.json`:
+Long pauses can distort word timestamps. Replace the cues of a segment in `cue-overrides.json`:
 
 ```json
 {
   "61": [
-    {"start": 131.72, "end": 132.52, "text": "不会吧！"}
+    {"start": 131.72, "end": 132.52, "text": "No way!"}
   ]
 }
 ```
 
-An override replaces the displayed cues for that segment ID. It does not change the original transcript. In reviewed translation jobs, the ID must still have an entry in the translation files.
+An override does not change the transcript. An empty list omits the segment. In reviewed translation jobs, the segment must still have a translation entry.
 
 ## Development
 
@@ -225,3 +305,5 @@ uv run python -m unittest discover -s tests -v
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+Python code follows the rules in [`.claude/rules/python-style.md`](.claude/rules/python-style.md): Google-style docstrings, type hints on every function, and `pathlib.Path` for file paths.
