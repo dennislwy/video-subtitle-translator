@@ -12,6 +12,8 @@
 
 [Features](#features) • [Quick start](#quick-start) • [Workflows](#workflows) • [Models](#choose-a-model) • [Reference](#reference) • [Review and repair](#review-and-repair) • [Development](#development)
 
+**English** | [简体中文](docs/readme/README_CN.md) | [繁體中文](docs/readme/README_TW.md) | [日本語](docs/readme/README_JA.md) | [한국어](docs/readme/README_KO.md) | [Bahasa Melayu](docs/readme/README_MY.md)
+
 </div>
 
 Video Subtitle Translator extracts audio with FFmpeg, recognizes speech with [faster-whisper](https://github.com/SYSTRAN/faster-whisper), and builds SubRip (`.srt`) files that are checked for numbering, timing and overlaps before they are written. Everything runs locally: there is no cloud API, API key or upload.
