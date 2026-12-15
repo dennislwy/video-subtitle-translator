@@ -1,10 +1,12 @@
 """Verify subtitle exports, recognition settings, and preservation of existing output."""
 
+import io
 import json
 import tempfile
 import unittest
 import wave
 from argparse import Namespace
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +34,8 @@ class SubtitleWorkflowTests(unittest.TestCase):
         """Create an isolated legacy job and a five-second PCM audio fixture."""
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
+        # main() prints recognized text, which a redirected Windows console cannot encode.
+        self.enterContext(redirect_stdout(io.StringIO()))
         root = Path(self.temporary.name)
         self.job = {
             key: root / name
