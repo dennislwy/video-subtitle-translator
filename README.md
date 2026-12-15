@@ -28,6 +28,7 @@ Video Subtitle Translator extracts audio with FFmpeg, recognizes speech with [fa
 - **Safe output**: subtitles are built in a temporary file and validated first. A failed build never replaces existing subtitles.
 - **Review flags**: low-confidence segments, fast reading speeds and long cues are listed in `review.json`.
 - **Targeted repairs**: re-recognize a short passage, recover missed quiet speech, or retime cues without changing the original transcript.
+- **Missed speech recovery**: find stretches without recognized words, recognize them again, and compare the result with another subtitle file.
 - **Language-aware layout**: word-preserving line wrapping for languages with spaces, shorter lines for Chinese, Japanese and similar scripts.
 
 ## How it works
@@ -122,6 +123,8 @@ Use `medium` or `large-v3` (the default for this task). The `turbo` model is not
 
 3. Run the same command again to build and validate `output/interview-zh.zh.srt`.
 
+Recognition can miss speech. Add `-Recover` to the first run, so that the file also contains the [missed speech](#recover-missed-speech) and each line has its full context.
+
 Empty strings stop the build. The code `zh` does not choose a script, so supply Simplified or Traditional Chinese as you need.
 
 > [!TIP]
@@ -189,7 +192,7 @@ Why these choices:
 - Transcription uses `.cache/whisper-models/turbo` when that folder exists, otherwise `large-v3-turbo`.
 - English-only models (`tiny.en`, `base.en`, `small.en`, `medium.en`) cannot recognize other languages or translate.
 - `--model PATH` loads a local CTranslate2 model folder.
-- The model is not saved in `job.json`. Pass `--model` again to `transcribe` and `recheck` if you do not want the default.
+- The model is not saved in `job.json`. Pass `--model` again to `transcribe`, `recover` and `recheck` if you do not want the default.
 
 To list every model name in the installed faster-whisper version:
 
@@ -215,6 +218,7 @@ Task support follows the [Whisper model documentation](https://github.com/openai
 | `-ComputeType`    | `int8`          | CTranslate2 compute type.                                                   |
 | `-Threads`        | `6`             | CPU threads.                                                                |
 | `-BatchSize`      | `4`             | Batch size for recognition.                                                 |
+| `-Recover`        | —               | Recognize stretches without words again, before translation. Slow.          |
 | `-Force`          | —               | Extract and recognize again. Keeps translations, repairs and cue overrides. |
 
 For an existing job, the script uses the saved language, task and target. Settings that you pass must match them. Model and inference options apply only when recognition runs. To change the model of a finished job, use `-Force` or a new `-Name`.
@@ -228,9 +232,13 @@ Run `uv run python subtitle.py <command> --help` for all options.
 | `init VIDEO`       | Create `jobs/<name>/job.json`. Options: `--name`, `--language`, `--task`, `--target-language`. |
 | `extract JOB`      | Extract mono, 16 kHz, 16-bit PCM audio to `media/<name>.wav`.                                  |
 | `transcribe JOB`   | Recognize the whole recording with voice activity detection.                                   |
+| `gaps JOB`         | List stretches without recognized words (`--min-gap`, `--start`, `--end`).                     |
+| `recover JOB`      | Recognize those stretches again without voice activity detection (`--force`).                  |
 | `translations JOB` | Create a translation file with empty entries for segment IDs that have none.                   |
+| `split JOB`        | Divide long cues at pauses (`--max-duration`, `--pause`).                                      |
 | `build JOB`        | Apply repairs and overrides, build the SRT, validate it and write `review.json`.               |
 | `validate SRT`     | Check numbering, timestamps and overlaps of an SRT file.                                       |
+| `compare SRT REF`  | List lines of another SRT that have no subtitle (`--anchor`, `--tolerance`).                   |
 | `recheck JOB`      | Recognize a passage of 60 seconds or less again (`--start`, `--end`, `--replace-id`).          |
 | `detect JOB`       | List candidate speech intervals in quiet audio (`--start`, `--end`, `--threshold`, `--gain`).  |
 | `languages`        | List the language codes of the installed faster-whisper version.                               |
@@ -245,14 +253,16 @@ Run `uv run python subtitle.py <command> --help` for all options.
 | `jobs/<name>/source.<lang>.jsonl`              | Transcript, one segment per line (`translated.en.jsonl` for the translate task) |
 | `jobs/<name>/recognition.json`                 | Detected language and task                                                      |
 | `jobs/<name>/translations/translations-*.json` | Reviewed translations, keyed by segment ID                                      |
-| `jobs/<name>/transcript-repairs.json`          | Segments from `recheck`                                                         |
+| `jobs/<name>/transcript-repairs.json`          | Segments from `recover` and `recheck`                                           |
+| `jobs/<name>/recovered-gaps.json`              | Stretches that `recover` has checked                                            |
 | `jobs/<name>/cue-overrides.json`               | Manual cue timing and text                                                      |
+| `jobs/<name>/split-cues.json`                  | Cues divided by `split`                                                         |
 | `jobs/<name>/review.json`                      | Review flags from the last build                                                |
 | `media/<name>.wav`                             | Extracted audio                                                                 |
 | `output/`                                      | Exported subtitles (UTF-8 with BOM)                                             |
 
 > [!IMPORTANT]
-> `build`, `recheck` and `detect` read the extracted WAV file: `build` uses its duration to limit cue timing. If you delete the WAV, run `extract` again first. `run-subtitles.ps1` does this automatically.
+> `build`, `split`, `gaps`, `recover`, `recheck` and `detect` read the extracted WAV file: `build` uses its duration to limit cue timing. If you delete the WAV, run `extract` again first. `run-subtitles.ps1` does this automatically.
 
 `media/`, `jobs/` and `output/` are excluded from Git. Back them up separately if you need them.
 
@@ -266,6 +276,28 @@ After each build, `review.json` lists the segments to check:
 - **`cue longer than 8 seconds`**: a cue that stays on screen for a long time.
 
 The flags are warnings. They do not stop the build.
+
+### Recover missed speech
+
+The full recognition pass uses voice activity detection, which can skip telephone voices, quiet speech and even normal dialogue. `validate` and `review.json` do not report missing speech. Add `-Recover` to the script to recognize the stretches without words again:
+
+```powershell
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -TargetLanguage zh -Name interview-zh -Recover
+```
+
+Without `-Recover`, the script only shows how many stretches it did not check. You can also run the commands yourself, after recognition and before you translate:
+
+```powershell
+uv run python subtitle.py gaps jobs/interview-zh/job.json
+uv run python subtitle.py recover jobs/interview-zh/job.json --model large-v3 --threads 16
+uv run python subtitle.py translations jobs/interview-zh/job.json
+```
+
+- `gaps` measures between words, because one segment can span a long stretch with missed speech. The default minimum is 4 seconds.
+- `recover` recognizes every gap and saves the results after each one, so you can stop it. The next run continues with the gaps that it did not check. To recognize all gaps again, use `--force`. It is slow: with `large-v3` on a CPU, 86 seconds of audio took about 4 minutes.
+- `translations` creates a new file for the recovered segments.
+
+Read each recovered line. Recognition can invent text over music or silence, such as "Thank you for watching". To omit a line, use `null` as its translation. In jobs without translations, empty its `segments` list in `transcript-repairs.json`.
 
 ### Recheck a difficult passage
 
@@ -286,6 +318,15 @@ The intervals are saved to `quiet-speech-intervals.json` in the job folder. Spee
 > [!WARNING]
 > Recognition can invent text in noisy or nonverbal sections. Do not translate such text as if it were reliable. Check the audio, and mark unclear words in the subtitle language, for example `[inaudible]` or `［听不清］`.
 
+### Split long cues
+
+```powershell
+uv run python subtitle.py split jobs/interview-zh/job.json
+uv run python subtitle.py build jobs/interview-zh/job.json
+```
+
+`split` divides cues longer than 8 seconds at pauses, and cues that a recovered line interrupts. `run-subtitles.ps1` runs it before each build. The result goes to `split-cues.json`. Do not edit this file, because each run replaces it. To set the timing yourself, use `cue-overrides.json`, which has priority. Translated text is placed by its relative position, so check the timing. After you edit a translation, run `split` again before `build`; until then, `build` shows that segment as one cue.
+
 ### Override cue timing
 
 Long pauses can distort word timestamps. Replace the cues of a segment in `cue-overrides.json`:
@@ -299,6 +340,14 @@ Long pauses can distort word timestamps. Replace the cues of a segment in `cue-o
 ```
 
 An override does not change the transcript. An empty list omits the segment. In reviewed translation jobs, the segment must still have a translation entry.
+
+### Compare with another subtitle file
+
+```powershell
+uv run python subtitle.py compare output/interview-zh.zh.srt other.srt --anchor 0:45.7=1:08.6 --anchor 1:24:05=1:24:22
+```
+
+`compare` lists the lines of another UTF-8 SRT that fall where your file has no subtitle. The files can be in different languages. If the other file is for a different cut, give matching times as `--anchor REFERENCE=VIDEO`. One anchor sets a fixed offset. Times between two anchors are interpolated. Some lines are text on the screen, so look at the video too.
 
 ## Development
 

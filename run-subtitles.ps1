@@ -7,12 +7,17 @@ Runs the local subtitle workflow for a video.
 Creates or reuses a job, extracts audio, recognizes speech, builds subtitles,
 and validates the output. Existing completed stages are reused unless -Force
 is supplied. Reviewed translations pause until their JSON entries are filled.
+Recognition can skip quiet speech and telephone voices. Use -Recover to recognize
+the stretches without words again before translation. This is slow, but each
+stretch is recognized only once.
 .EXAMPLE
 .\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Task translate -Model medium
 .EXAMPLE
 .\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -Name video-japanese
 .EXAMPLE
 .\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ja -TargetLanguage zh -Name video-chinese
+.EXAMPLE
+.\run-subtitles.ps1 -VideoPath .\media\video.mp4 -Language ko -TargetLanguage zh -Model large-v3 -Recover
 #>
 [CmdletBinding()]
 param(
@@ -46,6 +51,8 @@ param(
 
     [ValidateRange(1, 1024)]
     [int]$BatchSize = 4,
+
+    [switch]$Recover,
 
     [switch]$Force
 )
@@ -96,7 +103,7 @@ try {
     $locationChanged = $true
 
     if (-not (Test-Path -LiteralPath $manifest -PathType Leaf)) {
-        Write-Host '[1/5] Creating job...'
+        Write-Host '[1/6] Creating job...'
         $initializeArguments = @('init', $sourcePath, '--name', $Name, '--language', $Language, '--task', $Task)
         if ($TargetLanguage) {
             $initializeArguments += @('--target-language', $TargetLanguage)
@@ -124,25 +131,25 @@ try {
             throw "Job '$Name' has a different $($setting.Parameter). Choose another -Name."
         }
     }
-    Write-Host "[1/5] Using job: $manifest (task: $jobTask, source language: $($job.language))"
+    Write-Host "[1/6] Using job: $manifest (task: $jobTask, source language: $($job.language))"
 
     $audioPath = Resolve-JobPath -Path $job.audio
     if ($Force -or -not (Test-Path -LiteralPath $audioPath -PathType Leaf)) {
         if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
             throw 'FFmpeg is required for audio extraction and must be available on PATH.'
         }
-        Write-Host '[2/5] Extracting audio...'
+        Write-Host '[2/6] Extracting audio...'
         $extractArguments = @('extract', $manifest)
         if ($Force) { $extractArguments += '--force' }
         Invoke-SubtitleCommand -Arguments $extractArguments
     }
     else {
-        Write-Host "[2/5] Reusing audio: $audioPath"
+        Write-Host "[2/6] Reusing audio: $audioPath"
     }
 
     $transcriptPath = Resolve-JobPath -Path $job.transcript
     if ($Force -or -not (Test-Path -LiteralPath $transcriptPath -PathType Leaf)) {
-        Write-Host '[3/5] Recognizing speech (the model downloads automatically if needed)...'
+        Write-Host '[3/6] Recognizing speech (the model downloads automatically if needed)...'
         $recognitionArguments = @(
             'transcribe', $manifest, '--device', $Device, '--compute-type', $ComputeType,
             '--threads', "$Threads", '--batch-size', "$BatchSize"
@@ -160,11 +167,33 @@ try {
         ))) {
             throw 'The existing transcript may be incomplete. Use -Force to restart extraction and recognition, or review the files and run build manually.'
         }
-        Write-Host "[3/5] Reusing completed recognition: $transcriptPath"
+        Write-Host "[3/6] Reusing completed recognition: $transcriptPath"
     }
 
-    if ($legacyJob -or ($jobTask -eq 'transcribe' -and $jobTarget)) {
-        Write-Host '[4/5] Preparing reviewed translation entries...'
+    $reviewedJob = $legacyJob -or ($jobTask -eq 'transcribe' -and $jobTarget)
+    if ($Recover) {
+        Write-Host '[4/6] Recovering missed speech (slow; a later run continues where this one stops)...'
+        $recoverArguments = @(
+            'recover', $manifest, '--device', $Device, '--compute-type', $ComputeType,
+            '--threads', "$Threads"
+        )
+        if ($Model) { $recoverArguments += @('--model', $Model) }
+        Invoke-SubtitleCommand -Arguments $recoverArguments
+        if (-not $reviewedJob) {
+            Write-Host 'Recovered lines can contain invented text. Check the subtitles, and see "Recover missed speech" in README.md to remove a line.'
+        }
+    }
+    else {
+        Write-Host '[4/6] Checking for stretches without recognized words...'
+        $summary = Invoke-SubtitleCommand -Arguments @('gaps', $manifest) | Select-Object -Last 1
+        Write-Host $summary
+        if ($summary -notmatch '; 0 not checked') {
+            Write-Host 'These stretches can contain missed speech. Add -Recover to recognize them again (slow).'
+        }
+    }
+
+    if ($reviewedJob) {
+        Write-Host '[5/6] Preparing reviewed translation entries...'
         Invoke-SubtitleCommand -Arguments @('translations', $manifest)
         $translationDirectory = Resolve-JobPath -Path $job.translations
         $pendingFiles = @(
@@ -186,10 +215,11 @@ try {
         }
     }
 
-    Write-Host '[4/5] Building subtitles...'
+    Write-Host '[5/6] Building subtitles...'
+    Invoke-SubtitleCommand -Arguments @('split', $manifest)
     Invoke-SubtitleCommand -Arguments @('build', $manifest)
     $outputPath = Resolve-JobPath -Path $job.output
-    Write-Host '[5/5] Validating subtitles...'
+    Write-Host '[6/6] Validating subtitles...'
     Invoke-SubtitleCommand -Arguments @('validate', $outputPath)
     Write-Host "Subtitles ready: $outputPath"
     Write-Host "Review flags: $(Resolve-JobPath -Path $job.review)"

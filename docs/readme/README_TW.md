@@ -28,6 +28,7 @@ Video Subtitle Translator 使用 FFmpeg 擷取音訊，以 [faster-whisper](http
 - **安全的輸出**：字幕會先在暫存檔中建置並驗證。建置失敗時，絕不會覆蓋現有的字幕。
 - **檢查標記**：低信心度的片段、閱讀速度過快和過長的字幕條目都會列在 `review.json` 中。
 - **針對性修復**：重新辨識一小段內容、找回遺漏的小聲語音，或重新調整字幕條目的時間，而不更動原始逐字稿。
+- **找回遺漏的語音**：找出沒有辨識到字詞的區間，重新辨識，並將結果與另一個字幕檔案比較。
 - **配合語言的排版**：對有空格的語言，以保留完整單字的方式換行；對中文、日文等文字，則使用較短的行。
 
 ## 運作原理
@@ -122,6 +123,8 @@ uv run python subtitle.py --help
 
 3. 再執行一次相同的指令，就會建置並驗證 `output/interview-zh.zh.srt`。
 
+辨識可能會遺漏語音。請在第一次執行時加上 `-Recover`，這樣檔案中也會包含[遺漏的語音](#找回遺漏的語音)，每一行都有完整的上下文。
+
 空字串會中止建置。代碼 `zh` 並不會決定使用哪種文字，所以請依需求提供簡體或繁體中文。
 
 > [!TIP]
@@ -189,7 +192,7 @@ faster-whisper 執行的是 OpenAI 的 Whisper 模型，因此只能把語音翻
 - 轉錄時，若 `.cache/whisper-models/turbo` 資料夾存在就使用它，否則使用 `large-v3-turbo`。
 - 僅支援英文的模型（`tiny.en`、`base.en`、`small.en`、`medium.en`）無法辨識其他語言，也無法翻譯。
 - `--model PATH` 會載入本機的 CTranslate2 模型資料夾。
-- 模型不會儲存在 `job.json` 中。如果不想使用預設值，請在 `transcribe` 和 `recheck` 中再次傳入 `--model`。
+- 模型不會儲存在 `job.json` 中。如果不想使用預設值，請在 `transcribe`、`recover` 和 `recheck` 中再次傳入 `--model`。
 
 若要列出已安裝的 faster-whisper 版本中的所有模型名稱：
 
@@ -215,6 +218,7 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `-ComputeType`    | `int8`         | CTranslate2 運算類型。                                            |
 | `-Threads`        | `6`            | CPU 執行緒數。                                                    |
 | `-BatchSize`      | `4`            | 辨識的批次大小。                                                  |
+| `-Recover`        | —              | 翻譯之前，重新辨識沒有字詞的區間。速度慢。                        |
 | `-Force`          | —              | 重新擷取並重新辨識。會保留翻譯、修復和字幕條目覆寫。              |
 
 對於既有的工作，指令碼會使用已儲存的語言、任務和目標。你傳入的設定必須與它們一致。模型和推論選項僅在執行辨識時生效。若要變更已完成工作的模型，請使用 `-Force` 或新的 `-Name`。
@@ -228,9 +232,13 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `init VIDEO`       | 建立 `jobs/<name>/job.json`。選項：`--name`、`--language`、`--task`、`--target-language`。 |
 | `extract JOB`      | 將單聲道、16 kHz、16 位元 PCM 音訊擷取到 `media/<name>.wav`。                            |
 | `transcribe JOB`   | 搭配語音活動偵測，辨識整段錄音。                                                         |
+| `gaps JOB`         | 列出沒有辨識到字詞的區間（`--min-gap`、`--start`、`--end`）。                             |
+| `recover JOB`      | 不使用語音活動偵測，重新辨識這些區間（`--force`）。                                         |
 | `translations JOB` | 建立翻譯檔案，並為沒有翻譯的片段 ID 加入空白項目。                                       |
+| `split JOB`        | 在停頓處分割過長的字幕條目（`--max-duration`、`--pause`）。                                 |
 | `build JOB`        | 套用修復和覆寫、建置 SRT、驗證它，並寫入 `review.json`。                                 |
 | `validate SRT`     | 檢查 SRT 檔案的編號、時間戳記和重疊情形。                                                |
+| `compare SRT REF`  | 列出另一個 SRT 中沒有對應字幕的行（`--anchor`、`--tolerance`）。                         |
 | `recheck JOB`      | 重新辨識 60 秒以內的一段內容（`--start`、`--end`、`--replace-id`）。                     |
 | `detect JOB`       | 列出安靜音訊中可能有語音的區間（`--start`、`--end`、`--threshold`、`--gain`）。          |
 | `languages`        | 列出已安裝的 faster-whisper 版本支援的語言代碼。                                         |
@@ -245,14 +253,16 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `jobs/<name>/source.<lang>.jsonl`              | 逐字稿，每行一個片段（翻譯任務為 `translated.en.jsonl`）                 |
 | `jobs/<name>/recognition.json`                 | 偵測到的語言和任務                                                       |
 | `jobs/<name>/translations/translations-*.json` | 已審閱的翻譯，以片段 ID 作為鍵                                           |
-| `jobs/<name>/transcript-repairs.json`          | 來自 `recheck` 的片段                                                    |
-| `jobs/<name>/cue-overrides.json`               | 手動設定的字幕條目時間和文字                                             |
+| `jobs/<name>/transcript-repairs.json`          | 來自 `recover` 和 `recheck` 的片段                                        |
+| `jobs/<name>/recovered-gaps.json`              | `recover` 已檢查的區間                                                      |
+| `jobs/<name>/cue-overrides.json`               | 手動設定的字幕條目時間和文字                                                |
+| `jobs/<name>/split-cues.json`                  | 由 `split` 分割的字幕條目                                                   |
 | `jobs/<name>/review.json`                      | 上次建置的檢查標記                                                       |
 | `media/<name>.wav`                             | 擷取出的音訊                                                             |
 | `output/`                                      | 匯出的字幕（含 BOM 的 UTF-8）                                            |
 
 > [!IMPORTANT]
-> `build`、`recheck` 和 `detect` 會讀取擷取出的 WAV 檔案：`build` 使用它的長度來限制字幕條目的時間。如果你刪除了 WAV，請先再次執行 `extract`。`run-subtitles.ps1` 會自動處理這件事。
+> `build`、`split`、`gaps`、`recover`、`recheck` 和 `detect` 會讀取擷取出的 WAV 檔案：`build` 使用它的長度來限制字幕條目的時間。如果你刪除了 WAV，請先再次執行 `extract`。`run-subtitles.ps1` 會自動處理這件事。
 
 `media/`、`jobs/` 和 `output/` 已排除在 Git 之外。如有需要，請另外備份。
 
@@ -266,6 +276,28 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 - **`cue longer than 8 seconds`**：在畫面上停留很久的字幕條目。
 
 這些標記只是警告，不會中止建置。
+
+### 找回遺漏的語音
+
+完整辨識會使用語音活動偵測，它可能略過電話裡的聲音、小聲的語音，甚至正常的對話。`validate` 和 `review.json` 不會回報遺漏的語音。為指令碼加上 `-Recover`，即可重新辨識沒有字詞的區間：
+
+```powershell
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -TargetLanguage zh -Name interview-zh -Recover
+```
+
+如果不使用 `-Recover`，指令碼只會顯示尚未檢查的區間數量。你也可以在辨識之後、翻譯之前自行執行以下指令：
+
+```powershell
+uv run python subtitle.py gaps jobs/interview-zh/job.json
+uv run python subtitle.py recover jobs/interview-zh/job.json --model large-v3 --threads 16
+uv run python subtitle.py translations jobs/interview-zh/job.json
+```
+
+- `gaps` 以字詞之間的間隔來測量，因為一個片段可能跨越一段遺漏語音的長區間。預設最小值為 4 秒。
+- `recover` 會辨識每個區間，並在每個區間完成後儲存結果，因此可以隨時停止。下次執行會從尚未檢查的區間繼續。若要重新辨識所有區間，請使用 `--force`。這個步驟很慢：在 CPU 上使用 `large-v3` 時，86 秒的音訊大約需要 4 分鐘。
+- `translations` 會為找回的片段建立新檔案。
+
+請閱讀每一行找回的內容。在音樂或靜音處，辨識可能會編造出文字，例如「感謝觀看」。若要省略某一行，請將其翻譯設為 `null`。對於沒有翻譯的工作，請在 `transcript-repairs.json` 中清空該行的 `segments` 清單。
 
 ### 重新辨識困難的段落
 
@@ -286,6 +318,15 @@ uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 10
 > [!WARNING]
 > 在吵雜或非語音的段落中，辨識可能會編造出文字。請不要把這類文字當成可靠內容來翻譯。請檢查音訊，並以字幕的語言標示聽不清楚的字詞，例如 `[inaudible]` 或 `［聽不清］`。
 
+### 分割過長的字幕條目
+
+```powershell
+uv run python subtitle.py split jobs/interview-zh/job.json
+uv run python subtitle.py build jobs/interview-zh/job.json
+```
+
+`split` 會在停頓處分割超過 8 秒的條目，以及被找回的行打斷的條目。`run-subtitles.ps1` 會在每次建置前執行它。結果儲存在 `split-cues.json` 中。請不要編輯此檔案，因為每次執行都會取代它。若要自行設定時間，請使用優先順序較高的 `cue-overrides.json`。翻譯文字依其相對位置放置，因此請檢查時間。修改翻譯後，請先再次執行 `split`，再執行 `build`；在此之前，`build` 會將該片段顯示為一個條目。
+
 ### 覆寫字幕條目時間
 
 長時間的停頓可能使字詞的時間戳記失真。請在 `cue-overrides.json` 中取代某個片段的字幕條目：
@@ -299,6 +340,14 @@ uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 10
 ```
 
 覆寫不會更動逐字稿。空清單表示省略該片段。在已審閱翻譯的工作中，該片段仍然必須有翻譯項目。
+
+### 與另一個字幕檔案比較
+
+```powershell
+uv run python subtitle.py compare output/interview-zh.zh.srt other.srt --anchor 0:45.7=1:08.6 --anchor 1:24:05=1:24:22
+```
+
+`compare` 會列出另一個 UTF-8 SRT 中，在你的檔案裡沒有字幕的時間出現的行。兩個檔案可以使用不同的語言。如果另一個檔案對應不同的剪輯版本，請用 `--anchor 參考時間=影片時間` 提供對應的時間。一個錨點設定固定的偏移量，兩個錨點之間的時間以內插計算。有些行是畫面上的文字，因此也請查看影片。
 
 ## 開發
 

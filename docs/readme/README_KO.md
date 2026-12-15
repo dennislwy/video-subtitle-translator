@@ -28,6 +28,7 @@ Video Subtitle Translator는 FFmpeg로 오디오를 추출하고, [faster-whispe
 - **안전한 출력**: 자막은 임시 파일에 생성하여 먼저 검증합니다. 빌드가 실패해도 기존 자막은 교체되지 않습니다.
 - **검토 플래그**: 신뢰도가 낮은 세그먼트, 빠른 읽기 속도, 긴 큐를 `review.json`에 나열합니다.
 - **부분 수정**: 원본 전사본을 바꾸지 않고 짧은 구간을 다시 인식하거나, 놓친 작은 음성을 복구하거나, 큐 타이밍을 조정합니다.
+- **놓친 음성 복구**: 단어가 인식되지 않은 구간을 찾아 다시 인식하고, 결과를 다른 자막 파일과 비교합니다.
 - **언어에 맞는 레이아웃**: 띄어쓰기를 쓰는 언어에서는 단어를 유지하는 줄 바꿈을 적용하고, 중국어, 일본어 등의 문자 체계에서는 더 짧은 줄을 사용합니다.
 
 ## 동작 방식
@@ -122,6 +123,8 @@ CPU에서의 음성 인식에는 시간이 걸립니다. 참고로, 음성이 �
 
 3. 같은 명령을 다시 실행하면 `output/interview-zh.zh.srt`를 빌드하고 검증합니다.
 
+인식은 음성을 놓칠 수 있습니다. 첫 실행에 `-Recover`를 추가하면 파일에 [놓친 음성](#놓친-음성-복구)도 포함되어 모든 줄의 문맥이 갖추어집니다.
+
 빈 문자열이 있으면 빌드가 중단됩니다. 코드 `zh`는 문자 체계를 지정하지 않으므로, 필요에 따라 간체 또는 번체 중국어로 제공합니다.
 
 > [!TIP]
@@ -189,7 +192,7 @@ faster-whisper는 OpenAI의 Whisper 모델을 실행하므로 음성을 영어�
 - 전사에는 `.cache/whisper-models/turbo` 폴더가 있으면 그것을 사용하고, 없으면 `large-v3-turbo`를 사용합니다.
 - 영어 전용 모델(`tiny.en`, `base.en`, `small.en`, `medium.en`)은 다른 언어를 인식하거나 번역할 수 없습니다.
 - `--model PATH`는 로컬 CTranslate2 모델 폴더를 불러옵니다.
-- 모델은 `job.json`에 저장되지 않습니다. 기본값을 쓰지 않으려면 `transcribe`와 `recheck`에 `--model`을 다시 지정합니다.
+- 모델은 `job.json`에 저장되지 않습니다. 기본값을 쓰지 않으려면 `transcribe`, `recover`, `recheck`에 `--model`을 다시 지정합니다.
 
 설치된 faster-whisper 버전의 모든 모델 이름을 나열하려면 다음을 실행합니다.
 
@@ -215,6 +218,7 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `-ComputeType`    | `int8`             | CTranslate2 연산 유형.                                                             |
 | `-Threads`        | `6`                | CPU 스레드 수.                                                                     |
 | `-BatchSize`      | `4`                | 음성 인식의 배치 크기.                                                             |
+| `-Recover`        | —                  | 번역하기 전에 단어가 없는 구간을 다시 인식합니다. 느립니다.                        |
 | `-Force`          | —                  | 추출과 인식을 다시 실행합니다. 번역, 수정, 큐 덮어쓰기는 유지합니다.               |
 
 기존 작업에서는 스크립트가 저장된 언어, 작업 종류, 대상 언어를 사용합니다. 사용자가 전달하는 설정은 저장된 값과 일치해야 합니다. 모델과 추론 옵션은 인식이 실행될 때만 적용됩니다. 완료된 작업의 모델을 바꾸려면 `-Force` 또는 새 `-Name`을 사용합니다.
@@ -228,9 +232,13 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `init VIDEO`       | `jobs/<name>/job.json`을 만듭니다. 옵션: `--name`, `--language`, `--task`, `--target-language`.     |
 | `extract JOB`      | 모노, 16 kHz, 16비트 PCM 오디오를 `media/<name>.wav`로 추출합니다.                                  |
 | `transcribe JOB`   | 음성 활동 감지를 사용하여 전체 녹음을 인식합니다.                                                   |
+| `gaps JOB`         | 단어가 인식되지 않은 구간을 나열합니다(`--min-gap`, `--start`, `--end`).                        |
+| `recover JOB`      | 음성 활동 감지 없이 해당 구간을 다시 인식합니다(`--force`).                                        |
 | `translations JOB` | 번역이 없는 세그먼트 ID에 대해 빈 항목이 있는 번역 파일을 만듭니다.                                 |
+| `split JOB`        | 긴 큐를 휴지에서 나눕니다(`--max-duration`, `--pause`).                                       |
 | `build JOB`        | 수정과 덮어쓰기를 적용하고, SRT를 빌드하고 검증한 뒤 `review.json`을 작성합니다.                    |
 | `validate SRT`     | SRT 파일의 번호, 타임스탬프, 겹침을 검사합니다.                                                     |
+| `compare SRT REF`  | 다른 SRT에서 대응하는 자막이 없는 줄을 나열합니다(`--anchor`, `--tolerance`).                         |
 | `recheck JOB`      | 60초 이하의 구간을 다시 인식합니다(`--start`, `--end`, `--replace-id`).                             |
 | `detect JOB`       | 작은 오디오에서 음성 후보 구간을 나열합니다(`--start`, `--end`, `--threshold`, `--gain`).           |
 | `languages`        | 설치된 faster-whisper 버전의 언어 코드를 나열합니다.                                                |
@@ -245,14 +253,16 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `jobs/<name>/source.<lang>.jsonl`              | 전사본, 한 줄에 세그먼트 하나(translate 작업은 `translated.en.jsonl`)             |
 | `jobs/<name>/recognition.json`                 | 감지된 언어와 작업 종류                                                           |
 | `jobs/<name>/translations/translations-*.json` | 검토를 거친 번역, 세그먼트 ID를 키로 사용                                         |
-| `jobs/<name>/transcript-repairs.json`          | `recheck`로 얻은 세그먼트                                                         |
-| `jobs/<name>/cue-overrides.json`               | 수동 큐 타이밍과 텍스트                                                           |
+| `jobs/<name>/transcript-repairs.json`          | `recover`와 `recheck`로 얻은 세그먼트                                              |
+| `jobs/<name>/recovered-gaps.json`              | `recover`가 확인한 구간                                                                 |
+| `jobs/<name>/cue-overrides.json`               | 수동 큐 타이밍과 텍스트                                                                 |
+| `jobs/<name>/split-cues.json`                  | `split`으로 나눈 큐                                                                     |
 | `jobs/<name>/review.json`                      | 마지막 빌드의 검토 플래그                                                         |
 | `media/<name>.wav`                             | 추출된 오디오                                                                     |
 | `output/`                                      | 내보낸 자막 (BOM이 있는 UTF-8)                                                    |
 
 > [!IMPORTANT]
-> `build`, `recheck`, `detect`는 추출된 WAV 파일을 읽습니다. `build`는 WAV의 길이를 사용하여 큐 타이밍을 제한합니다. WAV를 삭제했다면 먼저 `extract`를 다시 실행합니다. `run-subtitles.ps1`은 이 작업을 자동으로 수행합니다.
+> `build`, `split`, `gaps`, `recover`, `recheck`, `detect`는 추출된 WAV 파일을 읽습니다. `build`는 WAV의 길이를 사용하여 큐 타이밍을 제한합니다. WAV를 삭제했다면 먼저 `extract`를 다시 실행합니다. `run-subtitles.ps1`은 이 작업을 자동으로 수행합니다.
 
 `media/`, `jobs/`, `output/`는 Git에서 제외됩니다. 필요하면 별도로 백업합니다.
 
@@ -266,6 +276,28 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 - **`cue longer than 8 seconds`**: 화면에 오래 표시되는 큐.
 
 플래그는 경고이며 빌드를 중단하지 않습니다.
+
+### 놓친 음성 복구
+
+전체 인식은 음성 활동 감지를 사용합니다. 이 감지는 전화 목소리, 작은 음성, 심지어 일반 대화도 건너뛸 수 있습니다. `validate`와 `review.json`은 빠진 음성을 보고하지 않습니다. 단어가 없는 구간을 다시 인식하려면 스크립트에 `-Recover`를 추가합니다.
+
+```powershell
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -TargetLanguage zh -Name interview-zh -Recover
+```
+
+`-Recover`가 없으면 스크립트는 확인하지 않은 구간의 수만 표시합니다. 인식한 다음, 번역하기 전에 다음 명령을 직접 실행할 수도 있습니다.
+
+```powershell
+uv run python subtitle.py gaps jobs/interview-zh/job.json
+uv run python subtitle.py recover jobs/interview-zh/job.json --model large-v3 --threads 16
+uv run python subtitle.py translations jobs/interview-zh/job.json
+```
+
+- `gaps`는 단어 사이의 간격을 측정합니다. 하나의 세그먼트가 놓친 음성이 있는 긴 구간에 걸칠 수 있기 때문입니다. 기본 최솟값은 4초입니다.
+- `recover`는 모든 구간을 인식하고 구간마다 결과를 저장하므로 중간에 멈출 수 있습니다. 다음 실행은 확인하지 않은 구간부터 계속합니다. 모든 구간을 다시 인식하려면 `--force`를 사용합니다. 이 단계는 느립니다. CPU에서 `large-v3`를 사용했을 때 86초 분량의 오디오에 약 4분이 걸렸습니다.
+- `translations`는 복구한 세그먼트를 위한 새 파일을 만듭니다.
+
+복구한 줄을 모두 읽어 봅니다. 음악이나 무음 구간에서는 "시청해 주셔서 감사합니다"처럼 없는 텍스트를 만들어 낼 수 있습니다. 줄을 생략하려면 번역을 `null`로 지정합니다. 번역이 없는 작업에서는 `transcript-repairs.json`에서 해당 줄의 `segments` 목록을 비웁니다.
 
 ### 어려운 구간 다시 확인
 
@@ -286,6 +318,15 @@ uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 10
 > [!WARNING]
 > 소음이 있거나 비언어적인 구간에서는 인식 결과가 없는 텍스트를 만들어 낼 수 있습니다. 이런 텍스트를 신뢰할 수 있는 것처럼 번역하지 마십시오. 오디오를 확인하고, 알아들을 수 없는 부분은 자막 언어로 표시합니다. 예: `[inaudible]` 또는 `［听不清］`.
 
+### 긴 큐 나누기
+
+```powershell
+uv run python subtitle.py split jobs/interview-zh/job.json
+uv run python subtitle.py build jobs/interview-zh/job.json
+```
+
+`split`은 8초보다 긴 큐와 복구한 줄이 끼어드는 큐를 휴지에서 나눕니다. `run-subtitles.ps1`은 빌드할 때마다 먼저 이 명령을 실행합니다. 결과는 `split-cues.json`에 저장됩니다. 실행할 때마다 파일이 교체되므로 이 파일을 편집하지 마십시오. 타이밍을 직접 지정하려면 우선 적용되는 `cue-overrides.json`을 사용합니다. 번역문은 상대적 위치에 따라 배치되므로 타이밍을 확인합니다. 번역을 수정한 뒤에는 `build` 전에 `split`을 다시 실행합니다. 그전까지 `build`는 해당 세그먼트를 하나의 큐로 표시합니다.
+
 ### 큐 타이밍 덮어쓰기
 
 긴 휴지는 단어 타임스탬프를 왜곡할 수 있습니다. `cue-overrides.json`에서 세그먼트의 큐를 교체합니다.
@@ -299,6 +340,14 @@ uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 10
 ```
 
 덮어쓰기는 전사본을 바꾸지 않습니다. 빈 목록은 해당 세그먼트를 생략합니다. 검토를 거친 번역 작업에서는 해당 세그먼트에 번역 항목이 여전히 있어야 합니다.
+
+### 다른 자막 파일과 비교
+
+```powershell
+uv run python subtitle.py compare output/interview-zh.zh.srt other.srt --anchor 0:45.7=1:08.6 --anchor 1:24:05=1:24:22
+```
+
+`compare`는 다른 UTF-8 SRT의 줄 중에서 내 파일에 자막이 없는 시간에 나오는 줄을 나열합니다. 두 파일의 언어는 달라도 됩니다. 다른 파일이 다른 편집본용이면 일치하는 시간을 `--anchor 참조시간=비디오시간`으로 지정합니다. 앵커가 하나이면 고정된 차이를 적용하고, 두 앵커 사이의 시간은 보간합니다. 화면에 표시된 글자인 줄도 있으므로 비디오도 확인합니다.
 
 ## 개발
 

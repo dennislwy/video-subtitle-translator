@@ -28,6 +28,7 @@ Video Subtitle Translator mengekstrak audio dengan FFmpeg, mengecam pertuturan d
 - **Output selamat**: sari kata dibina dalam fail sementara dan disahkan dahulu. Binaan yang gagal tidak akan menggantikan sari kata sedia ada.
 - **Penanda semakan**: segmen berkeyakinan rendah, kelajuan bacaan yang pantas dan kue yang panjang disenaraikan dalam `review.json`.
 - **Pembaikan bersasar**: kecam semula petikan pendek, pulihkan pertuturan perlahan yang terlepas, atau laraskan semula masa kue tanpa mengubah transkrip asal.
+- **Pemulihan pertuturan yang terlepas**: cari bahagian tanpa perkataan yang dikecam, kecam semula, dan bandingkan hasilnya dengan fail sari kata lain.
 - **Susun atur mengikut bahasa**: pemecahan baris yang mengekalkan perkataan untuk bahasa yang menggunakan ruang, dan baris yang lebih pendek untuk bahasa Cina, Jepun dan skrip yang serupa.
 
 ## Cara ia berfungsi
@@ -122,6 +123,8 @@ Gunakan `medium` atau `large-v3` (lalai untuk tugas ini). Model `turbo` tidak di
 
 3. Jalankan arahan yang sama sekali lagi untuk membina dan mengesahkan `output/interview-zh.zh.srt`.
 
+Pengecaman boleh terlepas pertuturan. Tambah `-Recover` pada larian pertama, supaya fail itu turut mengandungi [pertuturan yang terlepas](#pulihkan-pertuturan-yang-terlepas) dan setiap baris mempunyai konteks yang lengkap.
+
 Rentetan kosong menghentikan proses binaan. Kod `zh` tidak memilih skrip, jadi sediakan bahasa Cina Ringkas atau Tradisional mengikut keperluan anda.
 
 > [!TIP]
@@ -189,7 +192,7 @@ Sebab pilihan ini:
 - Transkripsi menggunakan `.cache/whisper-models/turbo` jika folder itu wujud, jika tidak `large-v3-turbo`.
 - Model khusus bahasa Inggeris (`tiny.en`, `base.en`, `small.en`, `medium.en`) tidak boleh mengecam bahasa lain atau menterjemah.
 - `--model PATH` memuatkan folder model CTranslate2 setempat.
-- Model tidak disimpan dalam `job.json`. Hantar `--model` sekali lagi kepada `transcribe` dan `recheck` jika anda tidak mahu model lalai.
+- Model tidak disimpan dalam `job.json`. Hantar `--model` sekali lagi kepada `transcribe`, `recover` dan `recheck` jika anda tidak mahu model lalai.
 
 Untuk menyenaraikan setiap nama model dalam versi faster-whisper yang dipasang:
 
@@ -215,6 +218,7 @@ Sokongan tugas mengikut [dokumentasi model Whisper](https://github.com/openai/wh
 | `-ComputeType`    | `int8`             | Jenis pengiraan CTranslate2.                                                     |
 | `-Threads`        | `6`                | Benang CPU.                                                                      |
 | `-BatchSize`      | `4`                | Saiz kelompok untuk pengecaman.                                                  |
+| `-Recover`        | —                  | Kecam semula bahagian tanpa perkataan sebelum terjemahan. Perlahan.              |
 | `-Force`          | —                  | Ekstrak dan kecam semula. Mengekalkan terjemahan, pembaikan dan penggantian kue. |
 
 Untuk tugasan sedia ada, skrip menggunakan bahasa, tugas dan sasaran yang disimpan. Tetapan yang anda hantar mesti sepadan dengannya. Pilihan model dan inferens hanya terpakai apabila pengecaman dijalankan. Untuk menukar model bagi tugasan yang telah siap, gunakan `-Force` atau `-Name` baharu.
@@ -228,9 +232,13 @@ Jalankan `uv run python subtitle.py <command> --help` untuk semua pilihan.
 | `init VIDEO`       | Cipta `jobs/<name>/job.json`. Pilihan: `--name`, `--language`, `--task`, `--target-language`.        |
 | `extract JOB`      | Ekstrak audio PCM mono, 16 kHz, 16-bit ke `media/<name>.wav`.                                        |
 | `transcribe JOB`   | Kecam keseluruhan rakaman dengan pengesanan aktiviti suara.                                          |
+| `gaps JOB`         | Senaraikan bahagian tanpa perkataan yang dikecam (`--min-gap`, `--start`, `--end`).                  |
+| `recover JOB`      | Kecam semula bahagian tersebut tanpa pengesanan aktiviti suara (`--force`).                          |
 | `translations JOB` | Cipta fail terjemahan dengan entri kosong bagi ID segmen yang belum mempunyainya.                    |
+| `split JOB`        | Bahagikan kue panjang pada jeda (`--max-duration`, `--pause`).                                       |
 | `build JOB`        | Gunakan pembaikan dan penggantian, bina SRT, sahkannya dan tulis `review.json`.                      |
 | `validate SRT`     | Semak penomboran, cap masa dan pertindihan bagi fail SRT.                                            |
+| `compare SRT REF`  | Senaraikan baris SRT lain yang tiada sari kata (`--anchor`, `--tolerance`).                          |
 | `recheck JOB`      | Kecam semula petikan 60 saat atau kurang (`--start`, `--end`, `--replace-id`).                       |
 | `detect JOB`       | Senaraikan selang pertuturan calon dalam audio yang perlahan (`--start`, `--end`, `--threshold`, `--gain`). |
 | `languages`        | Senaraikan kod bahasa bagi versi faster-whisper yang dipasang.                                       |
@@ -245,14 +253,16 @@ Jalankan `uv run python subtitle.py <command> --help` untuk semua pilihan.
 | `jobs/<name>/source.<lang>.jsonl`              | Transkrip, satu segmen setiap baris (`translated.en.jsonl` untuk tugas terjemahan) |
 | `jobs/<name>/recognition.json`                 | Bahasa dan tugas yang dikesan                                                      |
 | `jobs/<name>/translations/translations-*.json` | Terjemahan yang telah disemak, mengikut ID segmen                                  |
-| `jobs/<name>/transcript-repairs.json`          | Segmen daripada `recheck`                                                          |
+| `jobs/<name>/transcript-repairs.json`          | Segmen daripada `recover` dan `recheck`                                            |
+| `jobs/<name>/recovered-gaps.json`              | Bahagian yang telah disemak oleh `recover`                                         |
 | `jobs/<name>/cue-overrides.json`               | Masa dan teks kue manual                                                           |
+| `jobs/<name>/split-cues.json`                  | Kue yang dibahagikan oleh `split`                                                  |
 | `jobs/<name>/review.json`                      | Penanda semakan daripada binaan terakhir                                           |
 | `media/<name>.wav`                             | Audio yang diekstrak                                                               |
 | `output/`                                      | Sari kata yang dieksport (UTF-8 dengan BOM)                                        |
 
 > [!IMPORTANT]
-> `build`, `recheck` dan `detect` membaca fail WAV yang diekstrak: `build` menggunakan tempohnya untuk mengehadkan masa kue. Jika anda memadam fail WAV, jalankan `extract` sekali lagi dahulu. `run-subtitles.ps1` melakukannya secara automatik.
+> `build`, `split`, `gaps`, `recover`, `recheck` dan `detect` membaca fail WAV yang diekstrak: `build` menggunakan tempohnya untuk mengehadkan masa kue. Jika anda memadam fail WAV, jalankan `extract` sekali lagi dahulu. `run-subtitles.ps1` melakukannya secara automatik.
 
 `media/`, `jobs/` dan `output/` dikecualikan daripada Git. Sandarkannya secara berasingan jika anda memerlukannya.
 
@@ -266,6 +276,28 @@ Selepas setiap binaan, `review.json` menyenaraikan segmen yang perlu disemak:
 - **`cue longer than 8 seconds`**: kue yang kekal di skrin untuk masa yang lama.
 
 Penanda ini ialah amaran. Ia tidak menghentikan proses binaan.
+
+### Pulihkan pertuturan yang terlepas
+
+Pengecaman penuh menggunakan pengesanan aktiviti suara, yang boleh melangkau suara telefon, pertuturan perlahan, malah dialog biasa. `validate` dan `review.json` tidak melaporkan pertuturan yang hilang. Tambah `-Recover` pada skrip untuk mengecam semula bahagian tanpa perkataan:
+
+```powershell
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -TargetLanguage zh -Name interview-zh -Recover
+```
+
+Tanpa `-Recover`, skrip hanya memaparkan bilangan bahagian yang belum disemak. Anda juga boleh menjalankan arahan ini sendiri, selepas pengecaman dan sebelum anda menterjemah:
+
+```powershell
+uv run python subtitle.py gaps jobs/interview-zh/job.json
+uv run python subtitle.py recover jobs/interview-zh/job.json --model large-v3 --threads 16
+uv run python subtitle.py translations jobs/interview-zh/job.json
+```
+
+- `gaps` mengukur jarak antara perkataan, kerana satu segmen boleh merentasi bahagian panjang yang mengandungi pertuturan yang terlepas. Minimum lalai ialah 4 saat.
+- `recover` mengecam setiap bahagian dan menyimpan hasil selepas setiap satu, jadi anda boleh menghentikannya. Larian seterusnya menyambung dengan bahagian yang belum disemak. Untuk mengecam semula semua bahagian, gunakan `--force`. Langkah ini perlahan: dengan `large-v3` pada CPU, 86 saat audio mengambil masa kira-kira 4 minit.
+- `translations` mencipta fail baharu untuk segmen yang dipulihkan.
+
+Baca setiap baris yang dipulihkan. Pengecaman boleh mereka-reka teks semasa muzik atau senyap, seperti "Terima kasih kerana menonton". Untuk meninggalkan sesuatu baris, gunakan `null` sebagai terjemahannya. Dalam tugasan tanpa terjemahan, kosongkan senarai `segments` baris itu dalam `transcript-repairs.json`.
 
 ### Semak semula petikan yang sukar
 
@@ -286,6 +318,15 @@ Selang disimpan ke `quiet-speech-intervals.json` dalam folder tugasan. Pengesana
 > [!WARNING]
 > Pengecaman boleh mereka-reka teks dalam bahagian yang bising atau bukan lisan. Jangan terjemah teks sebegitu seolah-olah ia boleh dipercayai. Semak audio, dan tandakan perkataan yang tidak jelas dalam bahasa sari kata, contohnya `[inaudible]` atau `［听不清］`.
 
+### Bahagikan kue yang panjang
+
+```powershell
+uv run python subtitle.py split jobs/interview-zh/job.json
+uv run python subtitle.py build jobs/interview-zh/job.json
+```
+
+`split` membahagikan kue yang melebihi 8 saat pada jeda, dan kue yang disampuk oleh baris yang dipulihkan. `run-subtitles.ps1` menjalankannya sebelum setiap binaan. Hasilnya disimpan ke `split-cues.json`. Jangan sunting fail ini, kerana setiap larian menggantikannya. Untuk menetapkan masa sendiri, gunakan `cue-overrides.json`, yang diutamakan. Teks terjemahan diletakkan mengikut kedudukan relatifnya, jadi semak masanya. Selepas menyunting terjemahan, jalankan `split` sekali lagi sebelum `build`; sehingga itu, `build` memaparkan segmen itu sebagai satu kue.
+
 ### Gantikan masa kue
 
 Jeda yang panjang boleh memesongkan cap masa perkataan. Gantikan kue bagi sesuatu segmen dalam `cue-overrides.json`:
@@ -299,6 +340,14 @@ Jeda yang panjang boleh memesongkan cap masa perkataan. Gantikan kue bagi sesuat
 ```
 
 Penggantian tidak mengubah transkrip. Senarai kosong meninggalkan segmen itu. Dalam tugasan terjemahan yang disemak, segmen itu masih mesti mempunyai entri terjemahan.
+
+### Bandingkan dengan fail sari kata lain
+
+```powershell
+uv run python subtitle.py compare output/interview-zh.zh.srt other.srt --anchor 0:45.7=1:08.6 --anchor 1:24:05=1:24:22
+```
+
+`compare` menyenaraikan baris daripada SRT UTF-8 lain pada masa fail anda tiada sari kata. Kedua-dua fail boleh menggunakan bahasa yang berbeza. Jika fail lain itu untuk suntingan video yang berbeza, berikan masa yang sepadan sebagai `--anchor RUJUKAN=VIDEO`. Satu sauh menetapkan ofset tetap. Masa antara dua sauh diinterpolasi. Sesetengah baris ialah teks pada skrin, jadi lihat video juga.
 
 ## Pembangunan
 

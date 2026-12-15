@@ -28,6 +28,7 @@ Video Subtitle Translator は、FFmpeg で音声を抽出し、[faster-whisper](
 - **安全な出力**: 字幕は一時ファイルに作成され、先に検証されます。作成に失敗しても、既存の字幕が上書きされることはありません。
 - **レビューフラグ**: 信頼度の低いセグメント、読み取り速度が速いセグメント、長いキューを `review.json` に一覧表示します。
 - **ピンポイントの修復**: 元の文字起こしを変更せずに、短い区間の再認識、聞き逃した小さな音声の回復、キューのタイミング調整ができます。
+- **聞き逃した音声の回復**: 単語が認識されなかった区間を見つけて再認識し、結果を別の字幕ファイルと比較できます。
 - **言語に合わせたレイアウト**: スペースで区切る言語では単語を保ったまま折り返し、中国語、日本語などの文字体系では行を短くします。
 
 ## 仕組み
@@ -122,6 +123,8 @@ CPU での音声認識には時間がかかります。目安として、2 時�
 
 3. 同じコマンドをもう一度実行すると、`output/interview-zh.zh.srt` が作成され、検証されます。
 
+音声認識は、音声を聞き逃すことがあります。最初の実行に `-Recover` を追加すると、[聞き逃した音声](#聞き逃した音声を回復する)もファイルに含まれ、すべての行の文脈がそろいます。
+
 空の文字列があると、作成は停止します。コード `zh` では文字体系は決まらないため、簡体字または繁体字の中国語を必要に応じて入力してください。
 
 > [!TIP]
@@ -189,7 +192,7 @@ faster-whisper は OpenAI の Whisper モデルを実行するため、音声を
 - 文字起こしでは、`.cache/whisper-models/turbo` フォルダーがあればそれを使い、なければ `large-v3-turbo` を使います。
 - 英語専用モデル（`tiny.en`、`base.en`、`small.en`、`medium.en`）は、他の言語の認識も翻訳もできません。
 - `--model PATH` は、ローカルの CTranslate2 モデルフォルダーを読み込みます。
-- モデルは `job.json` に保存されません。既定以外を使う場合は、`transcribe` と `recheck` に `--model` をもう一度指定してください。
+- モデルは `job.json` に保存されません。既定以外を使う場合は、`transcribe`、`recover`、`recheck` に `--model` をもう一度指定してください。
 
 インストール済みの faster-whisper のバージョンで使えるすべてのモデル名を一覧表示するには、次のコマンドを実行します。
 
@@ -215,6 +218,7 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `-ComputeType` | `int8` | CTranslate2 の計算タイプ。 |
 | `-Threads` | `6` | CPU スレッド数。 |
 | `-BatchSize` | `4` | 音声認識のバッチサイズ。 |
+| `-Recover` | — | 翻訳の前に、単語のない区間を再認識します。時間がかかります。 |
 | `-Force` | — | 音声を再度抽出して認識します。翻訳、修復、キューの上書きは保持されます。 |
 
 既存のジョブでは、スクリプトは保存済みの言語、タスク、対象言語を使います。指定した設定は、それらと一致している必要があります。モデルと推論のオプションは、音声認識が実行されるときにだけ適用されます。完了したジョブのモデルを変更するには、`-Force` を使うか、新しい `-Name` を指定します。
@@ -228,9 +232,13 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `init VIDEO` | `jobs/<name>/job.json` を作成します。オプション: `--name`、`--language`、`--task`、`--target-language`。 |
 | `extract JOB` | モノラル、16 kHz、16 ビット PCM の音声を `media/<name>.wav` に抽出します。 |
 | `transcribe JOB` | 音声区間検出を使って、録音全体を認識します。 |
+| `gaps JOB` | 単語が認識されなかった区間を一覧表示します（`--min-gap`、`--start`、`--end`）。 |
+| `recover JOB` | 音声区間検出を使わずに、それらの区間を再認識します（`--force`）。 |
 | `translations JOB` | 翻訳がないセグメント ID について、空のエントリを持つ翻訳ファイルを作成します。 |
+| `split JOB` | 長いキューを間で分割します（`--max-duration`、`--pause`）。 |
 | `build JOB` | 修復と上書きを適用し、SRT を作成して検証し、`review.json` を書き出します。 |
 | `validate SRT` | SRT ファイルの番号、タイムスタンプ、重なりを確認します。 |
+| `compare SRT REF` | 別の SRT のうち、対応する字幕がない行を一覧表示します（`--anchor`、`--tolerance`）。 |
 | `recheck JOB` | 60 秒以内の区間を再認識します（`--start`、`--end`、`--replace-id`）。 |
 | `detect JOB` | 小さな音声の中から、音声区間の候補を一覧表示します（`--start`、`--end`、`--threshold`、`--gain`）。 |
 | `languages` | インストール済みの faster-whisper のバージョンで使える言語コードを一覧表示します。 |
@@ -245,14 +253,16 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 | `jobs/<name>/source.<lang>.jsonl` | 文字起こし（1 行に 1 セグメント。translate タスクでは `translated.en.jsonl`） |
 | `jobs/<name>/recognition.json` | 検出された言語とタスク |
 | `jobs/<name>/translations/translations-*.json` | 確認済みの翻訳（セグメント ID をキーとする） |
-| `jobs/<name>/transcript-repairs.json` | `recheck` で得たセグメント |
+| `jobs/<name>/transcript-repairs.json` | `recover` と `recheck` で得たセグメント |
+| `jobs/<name>/recovered-gaps.json` | `recover` が確認済みの区間 |
 | `jobs/<name>/cue-overrides.json` | 手動で指定したキューのタイミングとテキスト |
+| `jobs/<name>/split-cues.json` | `split` で分割したキュー |
 | `jobs/<name>/review.json` | 直前の作成で付いたレビューフラグ |
 | `media/<name>.wav` | 抽出した音声 |
 | `output/` | 書き出した字幕（BOM 付き UTF-8） |
 
 > [!IMPORTANT]
-> `build`、`recheck`、`detect` は、抽出済みの WAV ファイルを読み込みます。`build` は、その長さを使ってキューのタイミングを制限します。WAV を削除した場合は、先に `extract` をもう一度実行してください。`run-subtitles.ps1` はこれを自動的に行います。
+> `build`、`split`、`gaps`、`recover`、`recheck`、`detect` は、抽出済みの WAV ファイルを読み込みます。`build` は、その長さを使ってキューのタイミングを制限します。WAV を削除した場合は、先に `extract` をもう一度実行してください。`run-subtitles.ps1` はこれを自動的に行います。
 
 `media/`、`jobs/`、`output/` は Git の管理対象外です。必要な場合は、別途バックアップしてください。
 
@@ -266,6 +276,28 @@ uv run python -c "from faster_whisper.utils import available_models; print('\n'.
 - **`cue longer than 8 seconds`**: 画面に長時間表示されたままになるキューです。
 
 フラグは警告です。作成は止まりません。
+
+### 聞き逃した音声を回復する
+
+全体の音声認識では音声区間検出を使います。この検出は、電話の声、小さな音声、さらには通常の会話も飛ばすことがあります。`validate` と `review.json` は、抜けている音声を報告しません。単語のない区間を再認識するには、スクリプトに `-Recover` を追加します。
+
+```powershell
+.\run-subtitles.ps1 -VideoPath .\media\interview.mp4 -Language ja -TargetLanguage zh -Name interview-zh -Recover
+```
+
+`-Recover` を付けない場合、スクリプトは未確認の区間の数だけを表示します。音声認識の後、翻訳の前に、次のコマンドを自分で実行することもできます。
+
+```powershell
+uv run python subtitle.py gaps jobs/interview-zh/job.json
+uv run python subtitle.py recover jobs/interview-zh/job.json --model large-v3 --threads 16
+uv run python subtitle.py translations jobs/interview-zh/job.json
+```
+
+- `gaps` は単語の間隔を測ります。1 つのセグメントが、聞き逃した音声を含む長い区間にまたがることがあるためです。既定の最小値は 4 秒です。
+- `recover` はすべての区間を認識し、区間ごとに結果を保存するため、途中で停止できます。次の実行では、未確認の区間から再開します。すべての区間を再認識するには、`--force` を使います。時間がかかる手順です。CPU で `large-v3` を使った場合、86 秒の音声に約 4 分かかりました。
+- `translations` は、回復したセグメント用の新しいファイルを作成します。
+
+回復した行は、すべて確認してください。音楽や無音の部分では、「ご視聴ありがとうございました」のような存在しないテキストが生成されることがあります。行を省略するには、翻訳を `null` にします。翻訳を使わないジョブでは、`transcript-repairs.json` でその行の `segments` リストを空にします。
 
 ### 難しい区間を再確認する
 
@@ -286,6 +318,15 @@ uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 10
 > [!WARNING]
 > ノイズの多い区間や音声以外の区間では、音声認識が存在しないテキストを生成することがあります。そのようなテキストを、信頼できるものとして翻訳しないでください。音声を確認し、聞き取れない語は、字幕の言語で示します。例: `[inaudible]` または `［听不清］`。
 
+### 長いキューを分割する
+
+```powershell
+uv run python subtitle.py split jobs/interview-zh/job.json
+uv run python subtitle.py build jobs/interview-zh/job.json
+```
+
+`split` は、8 秒を超えるキューと、回復した行が割り込むキューを、間で分割します。`run-subtitles.ps1` は、作成のたびにこれを実行します。結果は `split-cues.json` に保存されます。このファイルは実行のたびに置き換えられるため、編集しないでください。タイミングを自分で指定するには、優先される `cue-overrides.json` を使います。翻訳テキストは相対的な位置に基づいて配置されるため、タイミングを確認してください。翻訳を編集した後は、`build` の前に `split` をもう一度実行します。それまでは、`build` はそのセグメントを 1 つのキューとして表示します。
+
 ### キューのタイミングを上書きする
 
 長い間があると、単語のタイムスタンプがずれることがあります。その場合は、`cue-overrides.json` でセグメントのキューを置き換えます。
@@ -299,6 +340,14 @@ uv run python subtitle.py detect jobs/interview-ja/job.json --start 890 --end 10
 ```
 
 上書きしても、文字起こしは変更されません。空のリストを指定すると、そのセグメントは省略されます。確認済みの翻訳を使うジョブでは、そのセグメントにも翻訳エントリが必要です。
+
+### 別の字幕ファイルと比較する
+
+```powershell
+uv run python subtitle.py compare output/interview-zh.zh.srt other.srt --anchor 0:45.7=1:08.6 --anchor 1:24:05=1:24:22
+```
+
+`compare` は、別の UTF-8 の SRT にある行のうち、自分のファイルに字幕がない時間の行を一覧表示します。2 つのファイルの言語は異なっていてもかまいません。別のファイルが異なる編集版のものである場合は、対応する時刻を `--anchor 参照時刻=動画時刻` で指定します。アンカーが 1 つの場合は、一定のずれを設定します。2 つのアンカーの間の時刻は補間されます。画面上の文字である行もあるため、動画も確認してください。
 
 ## 開発
 

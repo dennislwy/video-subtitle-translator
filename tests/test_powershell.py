@@ -51,6 +51,16 @@ if command[0] == "transcribe":
     ):
         pipeline.return_value.transcribe.return_value = ([segment], info)
         subtitle.main(command)
+elif command[0] == "recover":
+    model = MagicMock()
+    model.transcribe.return_value = ([
+        SimpleNamespace(
+            start=0.5, end=1.5, text="もしもし。", avg_logprob=-0.1, no_speech_prob=0.01, words=[],
+        )
+    ], None)
+    with patch("subtitle.load_model", return_value=model) as loader:
+        subtitle.main(command)
+    print("Model loads:", loader.call_count)
 else:
     subtitle.main(command)
 """
@@ -162,7 +172,8 @@ class PowerShellWorkflowTests(unittest.TestCase):
         self.assert_success(result)
         commands = self.commands()
         self.assertEqual(
-            [call[0] for call in commands], ["init", "extract", "transcribe", "build", "validate"]
+            [call[0] for call in commands],
+            ["init", "extract", "transcribe", "gaps", "split", "build", "validate"],
         )
         recognition = commands[2]
         for flag, value in (
@@ -177,7 +188,9 @@ class PowerShellWorkflowTests(unittest.TestCase):
         self.assertIn("Good morning.", output.read_text(encoding="utf-8-sig"))
         self.log.unlink()
         self.assert_success(self.run_pipeline())
-        self.assertEqual([call[0] for call in self.commands()], ["build", "validate"])
+        self.assertEqual(
+            [call[0] for call in self.commands()], ["gaps", "split", "build", "validate"]
+        )
 
     def test_force_repeats_extraction_and_recognition(self) -> None:
         """Forward force to both protected stages when explicitly requested."""
@@ -190,7 +203,8 @@ class PowerShellWorkflowTests(unittest.TestCase):
         self.assert_success(self.run_pipeline(Force=True))
         commands = self.commands()
         self.assertEqual(
-            [call[0] for call in commands], ["extract", "transcribe", "build", "validate"]
+            [call[0] for call in commands],
+            ["extract", "transcribe", "gaps", "split", "build", "validate"],
         )
         self.assertIn("--force", commands[0])
         self.assertIn("--force", commands[1])
@@ -201,7 +215,8 @@ class PowerShellWorkflowTests(unittest.TestCase):
         self.assert_success(result)
         self.assertIn("Paused:", result.stdout)
         self.assertEqual(
-            [call[0] for call in self.commands()], ["init", "extract", "transcribe", "translations"]
+            [call[0] for call in self.commands()],
+            ["init", "extract", "transcribe", "gaps", "translations"],
         )
         output = self.project / "output" / f"{self.source.stem}.zh.srt"
         self.assertFalse(output.exists())
@@ -210,9 +225,41 @@ class PowerShellWorkflowTests(unittest.TestCase):
         self.log.unlink()
         self.assert_success(self.run_pipeline())
         self.assertEqual(
-            [call[0] for call in self.commands()], ["translations", "build", "validate"]
+            [call[0] for call in self.commands()],
+            ["gaps", "translations", "split", "build", "validate"],
         )
         self.assertIn("早上好。", output.read_text(encoding="utf-8-sig"))
+
+    def test_recover_adds_lines_before_translation_and_runs_once(self) -> None:
+        """Recover missed speech before the pause and skip it on the next run."""
+        with wave.open(str(self.source), "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            audio.writeframes(b"\0\0" * 16000 * 10)
+        options = {"Language": "ja", "TargetLanguage": "zh", "Model": "large-v3", "Recover": True}
+        result = self.run_pipeline(**options)
+        self.assert_success(result)
+        self.assertIn("Model loads: 1", result.stdout)
+        commands = self.commands()
+        self.assertEqual(
+            [call[0] for call in commands],
+            ["init", "extract", "transcribe", "recover", "translations"],
+        )
+        self.assertEqual(commands[3][commands[3].index("--model") + 1], "large-v3")
+        translation = self.manifest.parent / "translations" / "translations-001.json"
+        self.assertEqual(json.loads(translation.read_text(encoding="utf-8")), {"1": "", "2": ""})
+        translation.write_text(
+            json.dumps({"1": "早上好。", "2": "喂？"}, ensure_ascii=False), encoding="utf-8"
+        )
+        result = self.run_pipeline(**options)
+        self.assert_success(result)
+        self.assertIn("Model loads: 0", result.stdout)
+        output = self.project / "output" / f"{self.source.stem}.zh.srt"
+        self.assertIn("喂？", output.read_text(encoding="utf-8-sig"))
+        # A run without the option reports that no gap is left to check.
+        result = self.run_pipeline()
+        self.assert_success(result)
+        self.assertIn("0 not checked by recover", result.stdout)
+        self.assertNotIn("Add -Recover", result.stdout)
 
     def test_native_command_failure_stops_the_workflow(self) -> None:
         """Stop on a nonzero inference exit status before exporting any output."""
