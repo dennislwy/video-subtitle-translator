@@ -1,6 +1,6 @@
 [project]
 name = "video-subtitle-translator"
-version = "0.1.0"
+version = "1.0.0"
 description = "Local video transcription and reviewed subtitle translation workflow"
 requires-python = ">=3.11"
 dependencies = ["faster-whisper>=1.2.1,<2", "numpy>=2,<3"]
